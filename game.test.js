@@ -248,6 +248,17 @@ test("a die that leaves the board skips the turn", () => {
   assert.equal(rare.state.turn, 1);
 });
 
+test("a viewed point comes back to the same place", () => {
+  [[0, 0], [14, 10], [-0.45, 20.77], [10, 10], [7.36, 23.48]].forEach(([x, y]) => {
+    for (let seat = 0; seat < 4; seat += 1) {
+      const seen = Ludo.view(x, y, seat);
+      const back = Ludo.unview(seen.x, seen.y, seat);
+      assert.ok(Math.abs(back.x - x) < 1e-9);
+      assert.ok(Math.abs(back.y - y) < 1e-9);
+    }
+  });
+});
+
 test("own side turns to the bottom", () => {
   const left = Board.track(1, 1);
   const view = Board.view(left.x, left.y, 1);

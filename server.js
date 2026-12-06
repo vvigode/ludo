@@ -73,10 +73,18 @@ function view(room, token) {
       filled: Boolean(seat),
     })),
     game: room.game,
+    rest: room.rest || null,
   };
 }
 
 function touch(room) {
+  room.blockG = Math.max(room.blockG || 0, room.liveG || 0);
+  if (room.live) {
+    room.live = null;
+    room.liveSeat = -1;
+    const blank = `event: live\ndata: ${JSON.stringify({ seat: -1, live: null })}\n\n`;
+    for (const client of room.streams) client.res.write(blank);
+  }
   room.stamp += 1;
   const packet = new Map();
   for (const client of room.streams) {
@@ -116,6 +124,82 @@ function readBody(req) {
     });
     req.on("error", reject);
   });
+}
+
+function clampNum(value, min, max, digits) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  const clamped = Math.max(min, Math.min(max, number));
+  const scale = 10 ** digits;
+  return Math.round(clamped * scale) / scale;
+}
+
+function clipPoint(point) {
+  if (!point || typeof point !== "object") return null;
+  const x = clampNum(point.x, -40, 140, 1);
+  const y = clampNum(point.y, -40, 140, 1);
+  if (x == null || y == null) return null;
+  return { x, y };
+}
+
+function clipDie(die) {
+  const at = clipPoint(die);
+  if (!at) return null;
+  const rx = clampNum(die.rx, -9000, 9000, 0);
+  const ry = clampNum(die.ry, -9000, 9000, 0);
+  const rz = clampNum(die.rz, -9000, 9000, 0);
+  const hop = clampNum(die.hop, 0, 12, 1);
+  const vx = clampNum(die.vx, -220, 220, 1);
+  const vy = clampNum(die.vy, -220, 220, 1);
+  const wx = clampNum(die.wx, -9000, 9000, 0);
+  const wy = clampNum(die.wy, -9000, 9000, 0);
+  if ([rx, ry, rz, hop, vx, vy, wx, wy].some((item) => item == null)) return null;
+  return { x: at.x, y: at.y, rx, ry, rz, hop, vx, vy, wx, wy, gone: Boolean(die.gone) };
+}
+
+function clipLive(body) {
+  const kind = body && body.kind;
+  if (kind === "clear") return null;
+  if (kind === "ready") return { kind: "ready" };
+  if (kind === "held" || kind === "ready") {
+    if (!Array.isArray(body.dice) || body.dice.length < 1 || body.dice.length > 2) return undefined;
+    const dice = body.dice.map(clipDie);
+    if (dice.some((die) => !die)) return undefined;
+    return { kind, dice };
+  }
+  if (kind === "aim") {
+    const anchor = clipPoint(body.anchor);
+    const pull = clipPoint(body.pull);
+    if (!anchor || !pull || !Array.isArray(body.dice) || body.dice.length < 1 || body.dice.length > 2) return undefined;
+    const dice = body.dice.map(clipDie);
+    if (dice.some((die) => !die)) return undefined;
+    return { kind: "aim", anchor, pull, dice };
+  }
+  if (kind === "drag") {
+    const at = clipPoint(body);
+    if (!at || !/^\d-\d$/.test(String(body.piece || ""))) return undefined;
+    return { kind: "drag", piece: String(body.piece), x: at.x, y: at.y };
+  }
+  if (kind === "fly") {
+    if (!Array.isArray(body.dice) || body.dice.length < 1 || body.dice.length > 2) return undefined;
+    const dice = body.dice.map(clipDie);
+    if (dice.some((die) => !die)) return undefined;
+    const names = new Set(["roll", "table", "dice", "wall", "piece", "stop"]);
+    const knocks = Array.isArray(body.knocks) ? body.knocks.slice(0, 8).map((hit) => {
+      if (!hit || !names.has(hit.kind)) return null;
+      const at = clipPoint(hit);
+      const power = clampNum(hit.power, 0, 1, 2);
+      const who = Number(hit.who);
+      if (!at || power == null || !Number.isInteger(who) || who < -1 || who > 3) return null;
+      return { kind: hit.kind, power, x: at.x, y: at.y, who };
+    }).filter(Boolean) : [];
+    return { kind: "fly", dice, knocks };
+  }
+  return undefined;
+}
+
+function throwing(game) {
+  return Boolean(game && !game.rolled && !game.awaiting && (game.phase === "order" || game.phase === "play"));
 }
 
 function send(res, status, payload) {
@@ -163,6 +247,11 @@ const server = http.createServer(async (req, res) => {
         game: null,
         streams: new Set(),
         stamp: 0,
+        live: null,
+        liveSeat: -1,
+        liveG: 0,
+        blockG: 0,
+        rest: null,
       };
       rooms.set(room.id, room);
       const timer = setTimeout(() => rooms.delete(room.id), 6 * 60 * 60 * 1000);
@@ -189,6 +278,7 @@ const server = http.createServer(async (req, res) => {
       const client = { token, res };
       room.streams.add(client);
       res.write(`data: ${JSON.stringify(view(room, token))}\n\n`);
+      if (room.live) res.write(`event: live\ndata: ${JSON.stringify({ seat: room.liveSeat, live: room.live })}\n\n`);
       const beat = setInterval(() => res.write(": ping\n\n"), 20000);
       beat.unref();
       req.on("close", () => {
@@ -224,11 +314,27 @@ const server = http.createServer(async (req, res) => {
       room.game = Ludo.createGame({
         names: room.seats.map((item) => item.name),
       });
+      room.rest = null;
       touch(room);
       return send(res, 200, view(room, token));
     }
 
     if (room.game.turn !== seat) return send(res, 409, { error: "Сейчас не ваш ход" });
+
+    if (action === "live") {
+      const g = Number(body.g);
+      if (!Number.isInteger(g) || g < 1 || g > 1000000) return send(res, 400, { error: "Не понял жест" });
+      if (g <= (room.blockG || 0)) return send(res, 200, { ok: true });
+      const live = clipLive(body);
+      if (live === undefined) return send(res, 400, { error: "Не понял жест" });
+      if (live && live.kind !== "drag" && !throwing(room.game)) return send(res, 200, { ok: true });
+      room.liveG = g;
+      room.liveSeat = seat;
+      room.live = live;
+      const packet = `event: live\ndata: ${JSON.stringify({ seat, live })}\n\n`;
+      for (const client of room.streams) client.res.write(packet);
+      return send(res, 200, { ok: true });
+    }
 
     if (action === "roll") {
       const count = room.game.phase === "order" ? 1 : 2;
@@ -241,6 +347,10 @@ const server = http.createServer(async (req, res) => {
       const flown = Number.isInteger(body.flown) ? body.flown : -1;
       const skipped = flown >= 0 && flown < count ? Ludo.fly(step.state, flown) : null;
       room.game = skipped && skipped.ok ? skipped.state : step.state;
+      const poses = Array.isArray(body.poses) ? body.poses.map(clipDie) : [];
+      room.rest = poses.length === room.game.dice.length && poses.every(Boolean)
+        ? { seat, dice: poses }
+        : null;
       touch(room);
       return send(res, 200, view(room, token));
     }
@@ -286,6 +396,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`http://localhost:${PORT}`);
-});
+module.exports = { server, clipLive };
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`http://localhost:${PORT}`);
+  });
+}

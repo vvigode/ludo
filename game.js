@@ -94,6 +94,19 @@
     return { x: cx, y: cy };
   }
 
+  function unviewPoint(x, y, seat) {
+    let cx = x;
+    let cy = y;
+    const turns = mod(seat, Seats.count);
+    for (let turn = 0; turn < turns; turn += 1) {
+      const nx = 20 - cy;
+      const ny = cx;
+      cx = nx;
+      cy = ny;
+    }
+    return { x: cx, y: cy };
+  }
+
   const Board = {
     cells,
     cell(id) {
@@ -108,6 +121,7 @@
       return Board.track(side, number);
     },
     view: viewPoint,
+    unview: unviewPoint,
     label: labelOf,
   };
 
@@ -598,6 +612,7 @@
     arrows,
     flight,
     view: viewPoint,
+    unview: unviewPoint,
   };
 
   if (typeof module === "object" && module.exports) module.exports = api;

@@ -53,6 +53,10 @@
   let swallow = false;
   let drag = null;
   let flyFrame = 0;
+  let gesture = 1;
+  let watch = null;
+  let liveQueued = null;
+  let liveTimer = 0;
   const sling = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   sling.setAttribute("class", "sling");
   sling.setAttribute("viewBox", "0 0 100 100");
@@ -146,6 +150,31 @@
   function maxName() {
     const user = window.WebApp && window.WebApp.initDataUnsafe && window.WebApp.initDataUnsafe.user;
     return String((user && (user.first_name || user.username)) || "").slice(0, 16);
+  }
+
+  function seatKey(code) {
+    return `ludo-${String(code || "").toUpperCase()}`;
+  }
+
+  function savedSeat(code) {
+    const key = seatKey(code);
+    try {
+      return localStorage.getItem(key) || sessionStorage.getItem(key) || "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function rememberSeat(code, value) {
+    if (!code || !value) return;
+    const key = seatKey(code);
+    try { localStorage.setItem(key, value); } catch (error) {}
+    try { sessionStorage.setItem(key, value); } catch (error) {}
+  }
+
+  function showRoom(code) {
+    const next = `?room=${encodeURIComponent(code)}`;
+    if (location.search !== next) history.replaceState(null, "", next);
   }
 
   function buzz(kind) {
@@ -564,23 +593,123 @@
     };
   }
 
-  function carryDice(at) {
-    return hand.dice.map((die, index) => {
-      const side = hand.dice.length === 1 ? 0 : (index === 0 ? -1.7 : 1.7);
+  function carryAt(dice, at) {
+    return dice.map((die, index) => {
+      const side = dice.length === 1 ? 0 : (index === 0 ? -1.7 : 1.7);
       return Object.assign({}, die, { x: at.x + side, y: at.y });
     });
   }
 
-  function aimDice(anchor, pull) {
+  function carryDice(at) {
+    return carryAt(hand.dice, at);
+  }
+
+  function aimDice(dice, anchor, pull) {
     const dx = pull.x - anchor.x;
     const dy = pull.y - anchor.y;
     const len = Math.hypot(dx, dy) || 1;
     const px = -dy / len;
     const py = dx / len;
-    return hand.dice.map((die, index) => {
-      const side = hand.dice.length === 1 ? 0 : (index === 0 ? -1.8 : 1.8);
+    return dice.map((die, index) => {
+      const side = dice.length === 1 ? 0 : (index === 0 ? -1.8 : 1.8);
       return Object.assign({}, die, { x: pull.x + px * side, y: pull.y + py * side });
     });
+  }
+
+  function packDice(dice) {
+    return dice.map((die) => ({
+      x: die.x,
+      y: die.y,
+      rx: die.rx || 0,
+      ry: die.ry || 0,
+      rz: die.rz || 0,
+      hop: die.hop || 0,
+      vx: die.vx || 0,
+      vy: die.vy || 0,
+      wx: die.wx || 0,
+      wy: die.wy || 0,
+      gone: Boolean(die.gone),
+    }));
+  }
+
+  function flushLive() {
+    liveTimer = 0;
+    const payload = liveQueued;
+    liveQueued = null;
+    if (!payload || mode !== "online" || !roomId || !token) return;
+    fetch(`/api/rooms/${roomId}/live`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ token, g: gesture }, payload)),
+    }).catch(() => {});
+  }
+
+  function publishLive(payload, now) {
+    if (mode !== "online" || !roomId || !token) return;
+    liveQueued = payload;
+    if (!now) {
+      if (liveTimer) return;
+      liveTimer = setTimeout(flushLive, 45);
+      return;
+    }
+    if (liveTimer) clearTimeout(liveTimer);
+    flushLive();
+  }
+
+  function mapPoint(point, fromSeat) {
+    const viewed = {
+      x: (point.x / 100) * Ludo.SPAN - Ludo.ORIGIN,
+      y: (point.y / 100) * Ludo.SPAN - Ludo.ORIGIN,
+    };
+    const world = Ludo.unview(viewed.x, viewed.y, fromSeat);
+    const here = Ludo.view(world.x, world.y, viewer());
+    const at = percent(here.x, here.y);
+    return { x: at.left, y: at.top };
+  }
+
+  function showWatch(fromSeat, live, quiet) {
+    if (!live) {
+      watch = null;
+      if (hand || drag) return;
+      hideSling();
+      if (!quiet && game && !screenTable.hidden) renderTable();
+      return;
+    }
+    if (!game || screenTable.hidden) return;
+    watch = { seat: fromSeat, live };
+    if (live.kind === "drag") {
+      hideSling();
+      const at = mapPoint(live, fromSeat);
+      const node = boardGrid.querySelector(`.piece[data-piece="${live.piece}"]`);
+      if (!node) return;
+      node.classList.add("dragging");
+      node.style.left = `${at.x}%`;
+      node.style.top = `${at.y}%`;
+      node.style.transform = "translate(-50%, -70%)";
+      return;
+    }
+    boardGrid.querySelectorAll(".piece.dragging").forEach((node) => node.classList.remove("dragging"));
+    if (live.kind === "held" || live.kind === "ready") {
+      hideSling();
+      paintDice(live.dice.map((die) => Object.assign({}, die, mapPoint(die, fromSeat))), live.kind === "held");
+      return;
+    }
+    if (live.kind === "aim") {
+      const anchor = mapPoint(live.anchor, fromSeat);
+      const pull = mapPoint(live.pull, fromSeat);
+      showSling(anchor, pull);
+      paintDice(live.dice.map((die) => Object.assign({}, die, mapPoint(die, fromSeat))), true);
+      return;
+    }
+    if (live.kind === "fly") {
+      hideSling();
+      const dice = live.dice.map((die) => Object.assign({}, die, mapPoint(die, fromSeat)));
+      paintDice(dice.filter((die) => !die.gone), false);
+      if (!quiet) {
+        const knocks = (live.knocks || []).map((hit) => Object.assign({}, hit, mapPoint(hit, fromSeat)));
+        hearRoll({ dice, knocks });
+      }
+    }
   }
 
   function stopThrow() {
@@ -599,6 +728,7 @@
       hand = { phase: "held", dice: Dice.ready(count), flown: -1 };
       boardEl.classList.add("carrying");
       paintDice(hand.dice, true);
+      publishLive({ kind: "ready", dice: packDice(hand.dice) }, true);
       return;
     }
     const values = result.dice.map((die) => die.value || Dice.faceOf(die.rx, die.ry));
@@ -608,6 +738,7 @@
       hand = { phase: "held", dice: Dice.ready(1), flown: -1 };
       boardEl.classList.add("carrying");
       paintDice(hand.dice, true);
+      publishLive({ kind: "ready", dice: packDice(hand.dice) }, true);
       return;
     }
     landed = result.dice;
@@ -622,7 +753,9 @@
       buzz("light");
       return;
     }
-    online("roll", { faces: values, flown: flown >= 0 ? flown : null });
+    gesture += 1;
+    publishLive({ kind: "clear" }, true);
+    online("roll", { faces: values, flown: flown >= 0 ? flown : null, poses: packDice(result.dice) });
     buzz("light");
   }
 
@@ -636,10 +769,12 @@
     hand.acc = (hand.acc || 0) + frame;
     const step = 1 / 60;
     let result = null;
+    let knocks = [];
     let guard = 0;
     while (hand.acc >= step && guard < 4) {
       result = Dice.step(hand.dice, pieceBodies(), step);
       hand.dice = result.dice;
+      if (result.knocks && result.knocks.length) knocks = knocks.concat(result.knocks);
       if (result.flown >= 0 && hand.flown < 0) hand.flown = result.flown;
       hearRoll(result);
       hand.acc -= step;
@@ -654,6 +789,7 @@
       return;
     }
     paintDice(hand.dice, false);
+    publishLive({ kind: "fly", dice: packDice(hand.dice), knocks: knocks.slice(0, 8) });
     if (result.moving) {
       flyFrame = requestAnimationFrame(tickThrow);
       return;
@@ -662,6 +798,7 @@
   }
 
   function renderDice() {
+    if (watch && !hand) return;
     if (hand && (hand.phase === "aim" || hand.phase === "fly")) return;
     if (hand && hand.phase === "held") {
       boardEl.classList.add("carrying");
@@ -721,9 +858,12 @@
     try { node.releasePointerCapture(event.pointerId); } catch (error) {}
     if (cell === undefined) {
       picked = "";
+      gesture += 1;
+      publishLive({ kind: "clear" }, true);
       renderTable();
       return true;
     }
+    gesture += 1;
     actMove(cell);
     return true;
   }
@@ -749,6 +889,7 @@
       boardEl.classList.add("carrying");
       noticeLine.textContent = "";
       try { pieceNode.setPointerCapture(event.pointerId); } catch (error) {}
+      publishLive({ kind: "drag", piece: picked, x: at.x, y: at.y }, true);
       return;
     }
     const die = event.target.closest(".die3d");
@@ -763,6 +904,7 @@
       boardEl.classList.add("carrying");
       noticeLine.textContent = "Ткни в любое место поля и натяни оттуда";
       paintDice(hand.dice, true);
+      publishLive({ kind: "held", dice: packDice(hand.dice) }, true);
       return;
     }
     if (!hand || hand.phase !== "held") return;
@@ -775,6 +917,7 @@
     hand.pointer = event.pointerId;
     try { boardEl.setPointerCapture(event.pointerId); } catch (error) {}
     showSling(hand.anchor, hand.pull);
+    publishLive({ kind: "aim", anchor: hand.anchor, pull: hand.pull, dice: packDice(hand.dice) }, true);
   }
 
   function onThrowMove(event) {
@@ -786,6 +929,7 @@
       drag.node.style.left = `${drag.x}%`;
       drag.node.style.top = `${drag.y}%`;
       drag.node.style.transform = "translate(-50%, -70%)";
+      publishLive({ kind: "drag", piece: picked, x: drag.x, y: drag.y });
       return;
     }
     if (hand && hand.phase === "held") {
@@ -793,19 +937,22 @@
       hand.follow = chase(hand.follow || at, at);
       hand.dice = carryDice(hand.follow);
       paintDice(hand.dice, true);
+      publishLive({ kind: "held", dice: packDice(hand.dice) });
       return;
     }
     if (!hand || hand.phase !== "aim" || event.pointerId !== hand.pointer) return;
     hand.pull = boardPercent(event);
     showSling(hand.anchor, hand.pull);
-    paintDice(aimDice(hand.anchor, hand.pull), true);
+    const shown = aimDice(hand.dice, hand.anchor, hand.pull);
+    paintDice(shown, true);
+    publishLive({ kind: "aim", anchor: hand.anchor, pull: hand.pull, dice: packDice(shown) });
   }
 
   function onThrowUp(event) {
     if (endDrag(event, event.type !== "pointercancel")) return;
     if (!hand || hand.phase !== "aim" || event.pointerId !== hand.pointer) return;
     const pull = boardPercent(event);
-    const shot = Dice.launch(aimDice(hand.anchor, pull), hand.anchor, pull);
+    const shot = Dice.launch(aimDice(hand.dice, hand.anchor, pull), hand.anchor, pull);
     hideSling();
     if (!shot) {
       hand.phase = "held";
@@ -813,6 +960,7 @@
       hand.dice = carryDice(pull);
       boardEl.classList.add("carrying");
       paintDice(hand.dice, true);
+      publishLive({ kind: "held", dice: packDice(hand.dice) }, true);
       return;
     }
     hand.phase = "fly";
@@ -822,6 +970,7 @@
     hand.acc = 0;
     hand.last = performance.now();
     noticeLine.textContent = "";
+    publishLive({ kind: "fly", dice: packDice(hand.dice), knocks: [] }, true);
     openAudio();
     if (portraitStill) {
       let guard = 0;
@@ -840,6 +989,7 @@
     flyFrame = requestAnimationFrame(tickThrow);
   }
 
+  document.addEventListener("pointerdown", () => primeDiceSound());
   boardEl.addEventListener("pointerdown", onThrowDown);
   boardEl.addEventListener("pointermove", onThrowMove);
   boardEl.addEventListener("pointerup", onThrowUp);
@@ -1164,6 +1314,7 @@
     drawBoard(seat);
     drawPieces(seat);
     renderDice();
+    if (watch) showWatch(watch.seat, watch.live, true);
     const drawWait = myTurn() && Ludo.canConfirm(game);
     passButton.hidden = !(drawWait || (myTurn() && Ludo.canPass(game)));
     passButton.textContent = drawWait ? "Дальше" : "Передать ход";
@@ -1218,15 +1369,23 @@
     seenStamp = data.stamp;
     if (data.token) {
       token = data.token;
-      sessionStorage.setItem(`ludo-${roomId}`, token);
+      rememberSeat(roomId, token);
     }
     if (!data.game) {
+      watch = null;
       show("lobby");
       renderLobby(data);
       return;
     }
     const prev = game;
+    watch = null;
     game = data.game;
+    landed = null;
+    if (data.rest && Array.isArray(data.rest.dice) && data.rest.dice.length === game.dice.length) {
+      landed = data.rest.dice.map((die) => (
+        data.rest.seat === you ? die : Object.assign({}, die, mapPoint(die, data.rest.seat))
+      ));
+    }
     show("table");
     renderTable();
     cueHeroes(prev, game);
@@ -1248,6 +1407,12 @@
     if (source) source.close();
     source = new EventSource(`/api/rooms/${roomId}/stream?token=${encodeURIComponent(token)}`);
     source.onmessage = (event) => applyOnline(JSON.parse(event.data));
+    source.addEventListener("live", (event) => {
+      let data = null;
+      try { data = JSON.parse(event.data); } catch (error) { return; }
+      if (!data || ((data.seat === you || data.seat < 0) && (hand || drag))) return;
+      showWatch(data.seat, data.live);
+    });
   }
 
   async function online(action, body) {
@@ -1257,6 +1422,8 @@
     try {
       applyOnline(await api(`/api/rooms/${roomId}/${action}`, Object.assign({ token }, body || {})));
     } catch (error) {
+      gesture += 1;
+      publishLive({ kind: "clear" }, true);
       noticeLine.textContent = error.message;
       tableSound("deny");
       if (game) renderTable();
@@ -1299,13 +1466,17 @@
 
   document.querySelector("#online-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    openAudio();
     const error = document.querySelector("#menu-error");
     error.textContent = "";
     try {
       seenStamp = -1;
       const data = await api("/api/rooms", { name: document.querySelector("#my-name").value });
       token = data.token;
+      roomId = data.roomId;
       mode = "online";
+      rememberSeat(roomId, token);
+      showRoom(roomId);
       openStream();
       applyOnline(data);
     } catch (err) {
@@ -1314,8 +1485,9 @@
   });
 
   document.querySelector("#join").addEventListener("click", () => {
+    openAudio();
     const code = document.querySelector("#code").value.trim().toUpperCase();
-    joinRoom(code, document.querySelector("#my-name").value, "");
+    joinRoom(code, document.querySelector("#my-name").value, savedSeat(code));
   });
 
   document.querySelector("#copy").addEventListener("click", async () => {
@@ -1365,7 +1537,10 @@
       seenStamp = -1;
       const data = await api(`/api/rooms/${code}/join`, { name, token: saved });
       token = data.token;
+      roomId = data.roomId;
       mode = "online";
+      rememberSeat(roomId, token);
+      showRoom(roomId);
       openStream();
       applyOnline(data);
     } catch (err) {
@@ -1387,7 +1562,7 @@
   if (preset) {
     const code = preset.toUpperCase();
     document.querySelector("#code").value = code;
-    const saved = sessionStorage.getItem(`ludo-${code}`) || "";
+    const saved = savedSeat(code);
     if (saved) joinRoom(code, known, saved);
   }
 })();
