@@ -533,18 +533,44 @@ button {
 }
 
 .seat b { font-weight: 700; color: var(--gold); }
-.lobby .seat { position: relative; padding-top: 18px; }
+.lobby .seat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  grid-template-rows: 18px 14px;
+  align-items: center;
+  column-gap: 4px;
+  row-gap: 2px;
+  padding: 8px 8px 8px 10px;
+}
+.lobby .seat b {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 18px;
+}
 .lobby .seat .ready-mark {
-  position: absolute;
-  top: 1px;
-  right: 8px;
-  width: 14px;
+  grid-column: 2;
+  grid-row: 2;
+  width: 16px;
   height: 14px;
   line-height: 14px;
   text-align: center;
   font-size: 14px;
   font-weight: 700;
   color: #9dcc8a;
+}
+.lobby .seat .presence {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 14px;
 }
 .presence { flex: none; font-size: 11px; letter-spacing: 0.04em; color: #a89880; }
 .presence.online { color: #9dcc8a; }

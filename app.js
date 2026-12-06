@@ -1458,14 +1458,14 @@
       } else tick.setAttribute("aria-hidden", "true");
       item.append(tick);
       const kind = presenceKind(seat);
+      const state = document.createElement("span");
+      state.className = kind ? `presence ${kind}` : "presence";
       if (kind) {
-        const state = document.createElement("span");
-        state.className = `presence ${kind}`;
         state.dataset.kind = kind;
         state.dataset.until = String(seat.until || 0);
         state.textContent = presenceWord(kind, seat.until || 0);
-        item.append(state);
       }
+      item.append(state);
       list.append(item);
     });
   }
