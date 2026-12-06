@@ -57,6 +57,7 @@
   let flyFrame = 0;
   let gesture = 1;
   let watch = null;
+  let lobbyTick = 0;
   let liveQueued = null;
   let liveTimer = 0;
   const sling = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1335,10 +1336,29 @@
     return "offline";
   }
 
-  function presenceWord(kind) {
-    if (kind === "online") return "в сети";
-    if (kind === "away") return "отошёл";
-    return "не в сети";
+  function presenceWord(kind, until) {
+    const word = kind === "online" ? "в сети" : kind === "away" ? "отошёл" : "не в сети";
+    if (kind !== "offline" || !until) return word;
+    const sec = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const min = Math.floor(sec / 60);
+    return `${word} ${min}:${String(sec % 60).padStart(2, "0")}`;
+  }
+
+  function takeSeats(seats) {
+    const now = Date.now();
+    roster = seats.map((seat) => Object.assign({}, seat, { until: seat.left ? now + seat.left : 0 }));
+    const ticking = roster.some((seat) => seat.until);
+    if (ticking && !lobbyTick) lobbyTick = setInterval(paintClocks, 1000);
+    if (!ticking && lobbyTick) {
+      clearInterval(lobbyTick);
+      lobbyTick = 0;
+    }
+  }
+
+  function paintClocks() {
+    document.querySelectorAll("[data-kind]").forEach((node) => {
+      node.textContent = presenceWord(node.dataset.kind, Number(node.dataset.until || 0));
+    });
   }
 
   function markPresence(plate, kind) {
@@ -1353,7 +1373,9 @@
       plate.append(note);
     }
     note.className = `presence ${kind}`;
-    note.textContent = presenceWord(kind);
+    note.dataset.kind = kind;
+    note.dataset.until = "0";
+    note.textContent = presenceWord(kind, 0);
   }
 
   function renderTable() {
@@ -1417,13 +1439,16 @@
       const name = document.createElement("b");
       const mark = document.createElement("i");
       mark.className = "swatch";
-      name.append(mark, document.createTextNode(` ${seat.filled ? seat.name : "Ждём"}`));
+      const label = seat.filled ? seat.name : "Ждём";
+      name.append(mark, document.createTextNode(` ${label}${seat.ready ? ", готов" : ""}`));
       item.append(name);
       const kind = presenceKind(seat);
       if (kind) {
         const state = document.createElement("span");
         state.className = `presence ${kind}`;
-        state.textContent = presenceWord(kind);
+        state.dataset.kind = kind;
+        state.dataset.until = String(seat.until || 0);
+        state.textContent = presenceWord(kind, seat.until || 0);
         item.append(state);
       }
       list.append(item);
@@ -1441,11 +1466,12 @@
       token = data.token;
       rememberSeat(roomId, token);
     }
-    if (Array.isArray(data.seats)) roster = data.seats;
+    if (Array.isArray(data.seats)) takeSeats(data.seats);
+    paintReady();
     if (!data.game) {
       watch = null;
       show("lobby");
-      renderLobby(data);
+      renderLobby({ roomId, seats: roster });
       return;
     }
     const prev = game;
@@ -1483,6 +1509,24 @@
     }).catch(() => {});
   }
 
+  function roomPost(action, body) {
+    if (mode !== "online" || !roomId || !token) return Promise.resolve();
+    return fetch(`/api/rooms/${roomId}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ token }, body || {})),
+    }).catch(() => {});
+  }
+
+  function paintReady() {
+    const button = document.querySelector("#lobby-ready");
+    if (!button) return;
+    const mine = roster[you];
+    const on = Boolean(mine && mine.ready);
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+
   function openStream() {
     if (source) source.close();
     source = new EventSource(`/api/rooms/${roomId}/stream?token=${encodeURIComponent(token)}`);
@@ -1492,7 +1536,8 @@
       let data = null;
       try { data = JSON.parse(event.data); } catch (error) { return; }
       if (!data || !Array.isArray(data.seats)) return;
-      roster = data.seats;
+      takeSeats(data.seats);
+      paintReady();
       if (!screenLobby.hidden) renderLobby({ roomId, seats: roster });
       if (!screenTable.hidden && game) renderSeats();
     });
@@ -1641,6 +1686,8 @@
   }
 
   document.querySelector("#lobby-leave").addEventListener("click", leaveRoom);
+  document.querySelector("#lobby-ready").addEventListener("click", () => roomPost("ready"));
+  document.querySelector("#lobby-hold").addEventListener("click", () => roomPost("hold"));
   document.querySelector("#table-leave").addEventListener("click", leaveRoom);
 
   passButton.addEventListener("click", () => {
@@ -1699,6 +1746,7 @@
   fitViewport();
   window.addEventListener("resize", fitViewport);
   if (window.visualViewport) window.visualViewport.addEventListener("resize", fitViewport);
+  setInterval(reportPresence, 15000);
   document.addEventListener("visibilitychange", () => {
     pauseApp();
     reportPresence();

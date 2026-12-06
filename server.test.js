@@ -1,3 +1,5 @@
+process.env.LUDO_GRACE_MS = "400";
+process.env.LUDO_HOLD_MS = "2000";
 const http = require("http");
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -159,4 +161,60 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   const returned = await post(port, `/api/rooms/${code}/join`, { name: "Семён" });
   assert.equal(returned.body.you, 0);
   assert.equal(returned.body.seats[0].name, "Семён");
+
+  const hang = await post(port, "/api/rooms", { name: "Инкогнито" });
+  const hangId = hang.body.roomId;
+  const hangToken = hang.body.token;
+  const watch = await post(port, `/api/rooms/${hangId}/join`, { name: "Жду" });
+  const hangEvents = [];
+  let hangBuf = "";
+  const watchReq = http.get({
+    hostname: "127.0.0.1",
+    port,
+    path: `/api/rooms/${hangId}/stream?token=${watch.body.token}`,
+  }, (res) => {
+    res.setEncoding("utf8");
+    res.on("data", (chunk) => {
+      hangBuf += chunk;
+      let cut;
+      while ((cut = hangBuf.indexOf("\n\n")) >= 0) {
+        const raw = hangBuf.slice(0, cut);
+        hangBuf = hangBuf.slice(cut + 2);
+        if (!raw.trim() || raw.startsWith(":")) continue;
+        const type = (raw.match(/^event: (.*)$/m) || [])[1] || "message";
+        const dataLine = raw.split("\n").filter((line) => line.startsWith("data: ")).map((line) => line.slice(6)).join("\n");
+        if (!dataLine) continue;
+        hangEvents.push({ type, data: JSON.parse(dataLine) });
+      }
+    });
+  });
+  const ghostReq = http.get({
+    hostname: "127.0.0.1",
+    port,
+    path: `/api/rooms/${hangId}/stream?token=${hangToken}`,
+  }, (res) => { res.resume(); });
+  const waitHang = async (pred) => {
+    for (let i = 0; i < 50; i += 1) {
+      const found = hangEvents.find(pred);
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    throw new Error("no hang event");
+  };
+  await waitHang((item) => item.type === "presence" && item.data.seats[0].presence === "online");
+  assert.equal((await post(port, `/api/rooms/${hangId}/ready`, { token: hangToken })).status, 200);
+  const flagged = await waitHang((item) => item.type === "presence" && item.data.seats[0].ready);
+  assert.equal(flagged.data.seats[0].ready, true);
+  ghostReq.destroy();
+  const falling = await waitHang((item) => item.type === "presence" && item.data.seats[0].presence === "offline" && item.data.seats[0].left > 0);
+  assert.equal(falling.data.seats[0].ready, true);
+  assert.equal((await post(port, `/api/rooms/${hangId}/hold`, { token: watch.body.token })).status, 200);
+  const longer = await waitHang((item) => item.type === "presence" && item.data.seats[0].filled && item.data.seats[0].left > falling.data.seats[0].left);
+  assert.ok(longer.data.seats[0].left > falling.data.seats[0].left);
+  await new Promise((resolve) => setTimeout(resolve, 2800));
+  const again = await post(port, `/api/rooms/${hangId}/join`, { name: "Снова", token: hangToken });
+  assert.notEqual(again.body.token, hangToken);
+  assert.equal(again.body.seats[0].ready, false);
+  assert.equal(again.body.seats[1].name, "Жду");
+  watchReq.destroy();
 });

@@ -99,7 +99,9 @@ html.resume #lobby[hidden] { display: grid; }
 }
 
 .lobby .lead { color: #4a3420; }
-.lobby-links { display: flex; justify-content: space-between; gap: 16px; }
+.lobby-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 16px; }
+.lobby-links .text.on { color: #9dcc8a; }
+.seat .text { padding: 0; font-size: 12px; }
 .lobby .eyebrow { color: #7a5a28; }
 
 .play {

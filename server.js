@@ -62,17 +62,28 @@ function seatOf(room, token) {
   return room.seats.findIndex((seat) => seat && seat.token === token);
 }
 
+const BASE_GRACE = Number(process.env.LUDO_GRACE_MS) || 90000;
+const HOLD_ADD = Number(process.env.LUDO_HOLD_MS) || 180000;
+const HOLD_MAX = 15 * 60 * 1000;
+
+function publicSeat(seat, index) {
+  const presence = seat && seat.presence === "away" ? "away" : seat && seat.presence === "online" ? "online" : "offline";
+  return {
+    color: Ludo.COLORS[index].id,
+    name: seat ? seat.name : Ludo.COLORS[index].name,
+    filled: Boolean(seat),
+    presence,
+    ready: Boolean(seat && seat.ready),
+    left: seat && seat.deadline ? Math.max(0, seat.deadline - Date.now()) : 0,
+  };
+}
+
 function view(room, token) {
   return {
     roomId: room.id,
     you: seatOf(room, token),
     stamp: room.stamp,
-    seats: room.seats.map((seat, index) => ({
-      color: Ludo.COLORS[index].id,
-      name: seat ? seat.name : Ludo.COLORS[index].name,
-      filled: Boolean(seat),
-      presence: seat && seat.presence === "away" ? "away" : seat && seat.presence === "online" ? "online" : "offline",
-    })),
+    seats: room.seats.map(publicSeat),
     game: room.game,
     rest: room.rest || null,
   };
@@ -95,14 +106,51 @@ function touch(room) {
 }
 
 function signal(room) {
-  const seats = room.seats.map((seat, index) => ({
-    color: Ludo.COLORS[index].id,
-    name: seat ? seat.name : Ludo.COLORS[index].name,
-    filled: Boolean(seat),
-    presence: seat && seat.presence === "away" ? "away" : seat && seat.presence === "online" ? "online" : "offline",
-  }));
-  const body = `event: presence\ndata: ${JSON.stringify({ seats })}\n\n`;
-  for (const client of room.streams) client.res.write(body);
+  const body = `event: presence\ndata: ${JSON.stringify({ seats: room.seats.map(publicSeat) })}\n\n`;
+  for (const client of room.streams) {
+    try { client.res.write(body); } catch (error) { room.streams.delete(client); }
+  }
+}
+
+function copySeat(seat, patch) {
+  return Object.assign({
+    token: seat.token,
+    name: seat.name,
+    presence: seat.presence || "offline",
+    ready: Boolean(seat.ready),
+    extra: seat.extra || 0,
+    deadline: seat.deadline || 0,
+  }, patch);
+}
+
+function graceOf(seat) {
+  return BASE_GRACE + Math.min(HOLD_MAX, seat.extra || 0);
+}
+
+function clearKick(room, token) {
+  const timer = room.kicks.get(token);
+  if (timer) clearTimeout(timer);
+  room.kicks.delete(token);
+}
+
+function dropSeat(room, token) {
+  clearKick(room, token);
+  const index = seatOf(room, token);
+  if (index < 0 || links(room, token) > 0 || room.game) return;
+  room.seats[index] = null;
+  signal(room);
+}
+
+function armKick(room, index) {
+  const seat = room.seats[index];
+  if (!seat || room.game) return;
+  clearKick(room, seat.token);
+  const wait = graceOf(seat);
+  const token = seat.token;
+  room.seats[index] = copySeat(seat, { presence: "offline", deadline: Date.now() + wait });
+  const timer = setTimeout(() => dropSeat(room, token), wait);
+  timer.unref();
+  room.kicks.set(token, timer);
 }
 
 function links(room, token) {
@@ -114,7 +162,7 @@ function links(room, token) {
 function mark(room, index, presence) {
   const seat = room.seats[index];
   if (!seat || seat.presence === presence) return false;
-  room.seats[index] = { token: seat.token, name: seat.name, presence };
+  room.seats[index] = copySeat(seat, { presence });
   return true;
 }
 
@@ -124,6 +172,8 @@ function startIfReady(room) {
     names: room.seats.map((seat) => seat.name),
     start: 0,
   });
+  [...room.kicks.keys()].forEach((token) => clearKick(room, token));
+  room.seats = room.seats.map((seat) => (seat ? copySeat(seat, { deadline: 0 }) : null));
 }
 
 function readBody(req) {
@@ -271,6 +321,7 @@ const server = http.createServer(async (req, res) => {
         seats: [{ token, name: clean(body.name, Ludo.COLORS[0].name), presence: "offline" }, null, null, null],
         game: null,
         streams: new Set(),
+        kicks: new Map(),
         stamp: 0,
         live: null,
         liveSeat: -1,
@@ -302,7 +353,8 @@ const server = http.createServer(async (req, res) => {
       res.write("\n");
       const client = { token, res };
       const index = seatOf(room, token);
-      mark(room, index, "online");
+      clearKick(room, token);
+      room.seats[index] = copySeat(room.seats[index], { presence: "online", deadline: 0 });
       room.streams.add(client);
       res.write(`data: ${JSON.stringify(view(room, token))}\n\n`);
       signal(room);
@@ -312,8 +364,14 @@ const server = http.createServer(async (req, res) => {
       req.on("close", () => {
         clearInterval(beat);
         room.streams.delete(client);
-        if (seatOf(room, token) < 0 || links(room, token) > 0) return;
-        if (mark(room, seatOf(room, token), "offline")) signal(room);
+        const index = seatOf(room, token);
+        if (index < 0 || links(room, token) > 0) return;
+        if (room.game) {
+          if (mark(room, index, "offline")) signal(room);
+          return;
+        }
+        armKick(room, index);
+        signal(room);
       });
       return;
     }
@@ -340,11 +398,39 @@ const server = http.createServer(async (req, res) => {
     if (seat < 0) return send(res, 403, { error: "Нет места за столом" });
 
     if (action === "presence") {
-      if (links(room, token) > 0 && mark(room, seat, body.away ? "away" : "online")) signal(room);
+      if (links(room, token) > 0) {
+        clearKick(room, token);
+        const current = room.seats[seat];
+        const presence = body.away ? "away" : "online";
+        if (current.presence !== presence || current.deadline) {
+          room.seats[seat] = copySeat(current, { presence, deadline: 0 });
+          signal(room);
+        }
+      }
+      return send(res, 200, { ok: true });
+    }
+
+    if (action === "ready") {
+      const current = room.seats[seat];
+      room.seats[seat] = copySeat(current, { ready: !current.ready });
+      signal(room);
+      return send(res, 200, { ok: true });
+    }
+
+    if (action === "hold") {
+      room.seats.forEach((item, index) => {
+        if (!item) return;
+        if (index !== seat && item.presence !== "offline") return;
+        const extra = Math.min(HOLD_MAX, (item.extra || 0) + HOLD_ADD);
+        room.seats[index] = copySeat(item, { extra });
+        if (!room.game && item.presence === "offline") armKick(room, index);
+      });
+      signal(room);
       return send(res, 200, { ok: true });
     }
 
     if (action === "leave") {
+      clearKick(room, token);
       room.seats[seat] = null;
       room.game = null;
       room.rest = null;
