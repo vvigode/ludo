@@ -77,6 +77,7 @@ html.resume #lobby[hidden] { display: grid; }
 .menu-panels { display: grid; gap: 14px; }
 
 .lobby {
+  position: relative;
   width: min(520px, calc(100% - 28px));
   min-height: 0;
   margin: 28px auto;
@@ -535,12 +536,48 @@ button {
 .seat b { font-weight: 700; color: var(--gold); }
 .lobby .seat {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 16px;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 18px 14px;
   align-items: center;
-  column-gap: 4px;
   row-gap: 2px;
-  padding: 8px 8px 8px 10px;
+  padding: 8px 10px;
+}
+.lobby .seat.ready {
+  box-shadow:
+    0 0 0 1px #0c0a08,
+    0 0 0 3px #6dcc62,
+    0 0 18px rgba(110, 220, 90, 0.9);
+}
+.countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 5, 3, 0.62);
+  pointer-events: none;
+}
+.countdown[hidden] { display: none; }
+.countdown b {
+  width: 168px;
+  height: 168px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 96px;
+  line-height: 1;
+  color: #e9ffdf;
+  text-shadow: 0 0 18px #7dff63;
+  background: radial-gradient(circle, rgba(28, 52, 20, 0.35), rgba(6, 10, 6, 0.82) 70%);
+  box-shadow:
+    0 0 0 2px #9dcc8a,
+    0 0 32px rgba(120, 220, 90, 0.9),
+    inset 0 0 24px rgba(80, 180, 60, 0.5);
+}
+.countdown b.pop { animation: count-pop 0.45s ease; }
+@keyframes count-pop {
+  from { transform: scale(1.4); filter: brightness(1.45); }
+  to { transform: scale(1); filter: none; }
 }
 .lobby .seat b {
   grid-column: 1 / -1;
@@ -551,17 +588,6 @@ button {
   white-space: nowrap;
   font-size: 14px;
   line-height: 18px;
-}
-.lobby .seat .ready-mark {
-  grid-column: 2;
-  grid-row: 2;
-  width: 16px;
-  height: 14px;
-  line-height: 14px;
-  text-align: center;
-  font-size: 14px;
-  font-weight: 700;
-  color: #9dcc8a;
 }
 .lobby .seat .presence {
   grid-column: 1;
@@ -1147,7 +1173,7 @@ h1.elf { color: #f0b0d4; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .board, .piece, .piece.turn, .cell.bur, .nameplate.active .portrait, .dock .primary, h1.speak, .ink .flight-line { animation: none; }
+  .board, .piece, .piece.turn, .cell.bur, .nameplate.active .portrait, .dock .primary, h1.speak, .ink .flight-line, .countdown b { animation: none; }
   .nameplate.active .portrait {
     filter: none;
     box-shadow:

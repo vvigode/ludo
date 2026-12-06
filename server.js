@@ -62,6 +62,7 @@ function seatOf(room, token) {
   return room.seats.findIndex((seat) => seat && seat.token === token);
 }
 
+const COUNT_MS = Number(process.env.LUDO_COUNT_MS) || 5000;
 const BASE_GRACE = Number(process.env.LUDO_GRACE_MS) || 90000;
 const HOLD_ADD = Number(process.env.LUDO_HOLD_MS) || 180000;
 const HOLD_MAX = 15 * 60 * 1000;
@@ -87,6 +88,7 @@ function view(room, token) {
     game: room.game,
     rest: room.rest || null,
     paused: Boolean(room.paused),
+    count: room.countUntil ? Math.max(0, room.countUntil - Date.now()) : 0,
   };
 }
 
@@ -127,7 +129,8 @@ function touch(room) {
 }
 
 function signal(room) {
-  const body = `event: presence\ndata: ${JSON.stringify({ seats: room.seats.map(publicSeat) })}\n\n`;
+  const count = room.countUntil ? Math.max(0, room.countUntil - Date.now()) : 0;
+  const body = `event: presence\ndata: ${JSON.stringify({ seats: room.seats.map(publicSeat), count })}\n\n`;
   for (const client of room.streams) {
     try { client.res.write(body); } catch (error) { room.streams.delete(client); }
   }
@@ -158,6 +161,7 @@ function dropSeat(room, token) {
   clearKick(room, token);
   const index = seatOf(room, token);
   if (index < 0 || links(room, token) > 0 || room.game) return;
+  clearCount(room);
   room.seats[index] = null;
   signal(room);
 }
@@ -187,14 +191,41 @@ function mark(room, index, presence) {
   return true;
 }
 
-function startIfReady(room) {
-  if (room.game || room.seats.some((seat) => !seat)) return;
+function clearCount(room) {
+  if (room.countTimer) clearTimeout(room.countTimer);
+  room.countTimer = null;
+  room.countUntil = 0;
+}
+
+function beginGame(room) {
+  clearCount(room);
   room.game = Ludo.createGame({
     names: room.seats.map((seat) => seat.name),
     start: 0,
   });
   [...room.kicks.keys()].forEach((token) => clearKick(room, token));
   room.seats = room.seats.map((seat) => (seat ? copySeat(seat, { deadline: 0 }) : null));
+}
+
+function syncCount(room) {
+  const all = !room.game && room.seats.every((seat) => seat && seat.ready);
+  if (!all) {
+    clearCount(room);
+    return;
+  }
+  if (room.countTimer) return;
+  room.countUntil = Date.now() + COUNT_MS;
+  room.countTimer = setTimeout(() => {
+    room.countTimer = null;
+    if (room.game || room.seats.some((seat) => !seat || !seat.ready)) {
+      room.countUntil = 0;
+      signal(room);
+      return;
+    }
+    beginGame(room);
+    touch(room);
+  }, COUNT_MS);
+  room.countTimer.unref();
 }
 
 function readBody(req) {
@@ -416,7 +447,6 @@ const server = http.createServer(async (req, res) => {
         if (seat < 0) return send(res, 403, { error: "Стол уже полный" });
         token = crypto.randomBytes(24).toString("hex");
         room.seats[seat] = { token, name: clean(body.name, Ludo.COLORS[seat].name), presence: "offline" };
-        startIfReady(room);
         touch(room);
       }
       return send(res, 200, { token, ...view(room, token) });
@@ -440,8 +470,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (action === "ready") {
+      if (room.game) return send(res, 409, { error: "Игра уже идёт" });
       const current = room.seats[seat];
       room.seats[seat] = copySeat(current, { ready: !current.ready });
+      syncCount(room);
       signal(room);
       return send(res, 200, { ok: true });
     }
@@ -460,6 +492,7 @@ const server = http.createServer(async (req, res) => {
 
     if (action === "leave") {
       clearKick(room, token);
+      clearCount(room);
       room.seats[seat] = null;
       room.game = null;
       room.rest = null;

@@ -58,6 +58,8 @@
   let gesture = 1;
   let watch = null;
   let lobbyTick = 0;
+  let countUntil = 0;
+  let countPulse = 0;
   let paused = false;
   let liveQueued = null;
   let liveTimer = 0;
@@ -1435,7 +1437,15 @@
 
   function renderLobby(data) {
     const lead = document.querySelector("#lobby .lead");
-    if (lead) lead.textContent = "Нужны четыре игрока. Каждый открывает ссылку у себя.";
+    const filled = data.seats.filter((seat) => seat.filled).length;
+    const armed = data.seats.filter((seat) => seat.ready).length;
+    if (lead) {
+      lead.textContent = filled < 4
+        ? "Нужны четыре игрока. Каждый открывает ссылку у себя."
+        : armed < 4
+          ? "Игра начнётся, когда все нажмут Готов."
+          : "Все готовы.";
+    }
     document.querySelector("#room-code").textContent = data.roomId;
     const link = `${location.origin}${location.pathname}?room=${data.roomId}`;
     document.querySelector("#room-link").value = link;
@@ -1443,20 +1453,13 @@
     list.replaceChildren();
     data.seats.forEach((seat) => {
       const item = document.createElement("li");
-      item.className = `seat ${seat.color}`;
+      item.className = `seat ${seat.color}${seat.ready ? " ready" : ""}`;
       const name = document.createElement("b");
       const mark = document.createElement("i");
       mark.className = "swatch";
       const label = seat.filled ? seat.name : "Ждём";
       name.append(mark, document.createTextNode(` ${label}`));
       item.append(name);
-      const tick = document.createElement("span");
-      tick.className = "ready-mark";
-      if (seat.ready) {
-        tick.textContent = "✓";
-        tick.setAttribute("aria-label", "готов");
-      } else tick.setAttribute("aria-hidden", "true");
-      item.append(tick);
       const kind = presenceKind(seat);
       const state = document.createElement("span");
       state.className = kind ? `presence ${kind}` : "presence";
@@ -1483,6 +1486,7 @@
     }
     if (Array.isArray(data.seats)) takeSeats(data.seats);
     paused = Boolean(data.paused);
+    takeCount(Number(data.count) || 0);
     paintReady();
     if (!data.game) {
       watch = null;
@@ -1534,6 +1538,40 @@
     }).catch(() => {});
   }
 
+  function takeCount(ms) {
+    countUntil = ms > 0 ? Date.now() + ms : 0;
+    paintCount();
+    if (countUntil && !countPulse) countPulse = setInterval(paintCount, 80);
+    if (!countUntil && countPulse) {
+      clearInterval(countPulse);
+      countPulse = 0;
+    }
+  }
+
+  function paintCount() {
+    const box = document.querySelector("#countdown");
+    const num = document.querySelector("#countdown-num");
+    if (!box || !num) return;
+    const left = countUntil - Date.now();
+    if (!countUntil || left <= 0 || screenLobby.hidden) {
+      box.hidden = true;
+      if (left <= 0 && countPulse) {
+        clearInterval(countPulse);
+        countPulse = 0;
+        countUntil = 0;
+      }
+      return;
+    }
+    box.hidden = false;
+    const sec = String(Math.ceil(left / 1000));
+    if (num.textContent !== sec) {
+      num.textContent = sec;
+      num.classList.remove("pop");
+      void num.offsetWidth;
+      num.classList.add("pop");
+    }
+  }
+
   function paintReady() {
     const button = document.querySelector("#lobby-ready");
     if (!button) return;
@@ -1553,6 +1591,7 @@
       try { data = JSON.parse(event.data); } catch (error) { return; }
       if (!data || !Array.isArray(data.seats)) return;
       takeSeats(data.seats);
+      takeCount(Number(data.count) || 0);
       paintReady();
       if (!screenLobby.hidden) renderLobby({ roomId, seats: roster });
       if (!screenTable.hidden && game) renderSeats();
