@@ -1473,9 +1473,36 @@
     });
   }
 
+  function finishLeave(code) {
+    if (source) source.close();
+    source = null;
+    stopThrow();
+    hideSling();
+    if (code) forgetSeat(code);
+    token = "";
+    roomId = "";
+    you = -1;
+    seenStamp = -1;
+    game = null;
+    hand = null;
+    drag = null;
+    watch = null;
+    landed = null;
+    paused = false;
+    takeCount(0);
+    leaving = true;
+    if (code) document.querySelector("#code").value = code;
+    show("menu");
+    setTimeout(() => { leaving = false; }, 400);
+  }
+
   function applyOnline(data) {
     if (leaving) return;
     if (!data || typeof data.stamp !== "number") return;
+    if (typeof data.you === "number" && data.you < 0) {
+      finishLeave(data.roomId || roomId);
+      return;
+    }
     if (data.roomId === roomId && data.stamp === seenStamp) return;
     roomId = data.roomId;
     you = data.you;
@@ -1734,32 +1761,11 @@
     try {
       await api(`/api/rooms/${code}/leave`, { token });
     } catch (error) {
-      leaving = false;
-      if (!screenLobby.hidden) {
-        const lead = document.querySelector("#lobby .lead");
-        if (lead) lead.textContent = error.message;
-      } else {
-        noticeLine.textContent = error.message;
-      }
+      finishLeave(code);
+      document.querySelector("#menu-error").textContent = error.message;
       return;
     }
-    if (source) source.close();
-    source = null;
-    stopThrow();
-    hideSling();
-    forgetSeat(code);
-    token = "";
-    roomId = "";
-    you = -1;
-    seenStamp = -1;
-    game = null;
-    hand = null;
-    drag = null;
-    watch = null;
-    landed = null;
-    leaving = false;
-    document.querySelector("#code").value = code;
-    show("menu");
+    finishLeave(code);
   }
 
   document.querySelector("#lobby-leave").addEventListener("click", leaveRoom);
