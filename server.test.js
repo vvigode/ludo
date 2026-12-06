@@ -1,6 +1,10 @@
 process.env.LUDO_COUNT_MS = "400";
 process.env.LUDO_GRACE_MS = "400";
 process.env.LUDO_HOLD_MS = "2000";
+process.env.LUDO_PARK_MS = "2000";
+process.env.LUDO_GONE_MS = "2000";
+process.env.LUDO_VOTE_MS = "400";
+process.env.LUDO_ACCOUNTS = require("path").join(require("os").tmpdir(), `ludo-accounts-${process.pid}.json`);
 const http = require("http");
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -30,6 +34,19 @@ function post(port, path, body) {
     });
     req.on("error", reject);
     req.end(data);
+  });
+}
+
+function get(port, path) {
+  return new Promise((resolve, reject) => {
+    http.get({ hostname: "127.0.0.1", port, path }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        resolve({ status: res.statusCode, body: text ? JSON.parse(text) : {} });
+      });
+    }).on("error", reject);
   });
 }
 
@@ -245,7 +262,7 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   assert.equal(flagged.data.seats[0].ready, true);
   ghostReq.destroy();
   const falling = await waitHang((item) => item.type === "presence" && item.data.seats[0].presence === "offline" && item.data.seats[0].left > 0);
-  assert.equal(falling.data.seats[0].ready, true);
+  assert.equal(falling.data.seats[0].ready, false);
   assert.equal((await post(port, `/api/rooms/${hangId}/hold`, { token: watch.body.token })).status, 200);
   const longer = await waitHang((item) => item.type === "presence" && item.data.seats[0].filled && item.data.seats[0].left > falling.data.seats[0].left);
   assert.ok(longer.data.seats[0].left > falling.data.seats[0].left);
@@ -255,4 +272,164 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   assert.equal(again.body.seats[0].ready, false);
   assert.equal(again.body.seats[1].name, "Жду");
   watchReq.destroy();
+
+  const made = await post(port, "/api/rooms", {
+    name: "Семён",
+    account: "accsemyon1",
+    avatar: "data:image/jpeg;base64,qq",
+  });
+  const table = made.body.roomId;
+  assert.equal(made.body.seats[0].hue, "#2f7a28");
+  assert.equal(made.body.seats[0].avatar, "data:image/jpeg;base64,qq");
+  const takenNick = await post(port, "/api/rooms", { name: "семён", account: "accsemyon2" });
+  assert.equal(takenNick.status, 409);
+  const ownNick = await post(port, "/api/rooms", { name: "Семён", account: "accsemyon1" });
+  assert.equal(ownNick.status, 200);
+  const anya = await post(port, `/api/rooms/${table}/join`, { name: "Аня" });
+  assert.equal(anya.body.seats[1].hue, "#1d6ea8");
+  const clash = await post(port, `/api/rooms/${table}/color`, { token: anya.body.token, color: "#2f7a28" });
+  assert.equal(clash.status, 409);
+  const swap = await post(port, `/api/rooms/${table}/color`, { token: made.body.token, color: "#5b3d9e" });
+  assert.equal(swap.status, 200);
+  const seen = await post(port, `/api/rooms/${table}/join`, { name: "Семён", token: made.body.token });
+  assert.equal(seen.body.seats[0].hue, "#5b3d9e");
+  const borya = await post(port, `/api/rooms/${table}/join`, { name: "Боря" });
+  const vera = await post(port, `/api/rooms/${table}/join`, { name: "Вера" });
+  const players = [made.body.token, anya.body.token, borya.body.token, vera.body.token];
+  for (const player of players) {
+    assert.equal((await post(port, `/api/rooms/${table}/ready`, { token: player })).status, 200);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  let last = null;
+  for (let index = 0; index < 4; index += 1) {
+    last = await post(port, `/api/rooms/${table}/move`, {
+      token: made.body.token,
+      piece: `0-${index}`,
+      cell: `h-0-${21 + index}`,
+    });
+    assert.equal(last.status, 200, last.body.error);
+  }
+  assert.equal(last.body.won, 0);
+  const board = await get(port, "/api/board");
+  const row = board.body.list.find((item) => item.nick === "Семён");
+  assert.ok(row);
+  assert.equal(row.wins, 1);
+
+  const locked = await post(port, "/api/rooms", { name: "Замок", account: "acclock01", password: "тайна" });
+  assert.equal(locked.status, 200);
+  assert.equal(locked.body.password, undefined);
+  assert.equal((await post(port, `/api/rooms/${locked.body.roomId}/join`, { name: "Гость", account: "accguest01" })).status, 403);
+  assert.equal((await post(port, `/api/rooms/${locked.body.roomId}/join`, { name: "Замок", password: "нет" })).status, 403);
+  const back = await post(port, `/api/rooms/${locked.body.roomId}/join`, { token: locked.body.token });
+  assert.equal(back.status, 200);
+  assert.equal(back.body.you, 0);
+  const visitor = await post(port, `/api/rooms/${locked.body.roomId}/join`, { name: "Гость", account: "accguest01", password: "тайна" });
+  assert.equal(visitor.status, 200);
+  assert.equal(visitor.body.you, 1);
+
+  const parked = await post(port, "/api/rooms", { name: "Парк", account: "accpark01" });
+  assert.equal(parked.status, 200);
+  const parkId = parked.body.roomId;
+  assert.equal((await post(port, `/api/rooms/${parkId}/ready`, { token: parked.body.token })).status, 200);
+  const stream = await new Promise((resolve, reject) => {
+    const req = http.get({ hostname: "127.0.0.1", port, path: `/api/rooms/${parkId}/stream?token=${parked.body.token}` }, (res) => {
+      res.once("data", () => resolve(req));
+    });
+    req.on("error", reject);
+  });
+  assert.equal((await post(port, `/api/rooms/${parkId}/presence`, { token: parked.body.token, away: true })).status, 200);
+  const hidden = await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token });
+  assert.equal(hidden.body.seats[0].ready, false);
+  assert.equal((await post(port, `/api/rooms/${parkId}/presence`, { token: parked.body.token, away: false })).status, 200);
+  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).body.seats[0].ready, false);
+  assert.equal((await post(port, `/api/rooms/${parkId}/ready`, { token: parked.body.token })).status, 200);
+  assert.equal((await post(port, `/api/rooms/${parkId}/menu`, { token: parked.body.token })).status, 200);
+  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).body.seats[0].ready, false);
+  stream.destroy();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const kept = await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token });
+  assert.equal(kept.status, 200);
+  assert.equal(kept.body.you, 0);
+  assert.equal(kept.body.seats[0].ready, false);
+  assert.equal(kept.body.seats[0].presence, "away");
+
+  const listed = await get(port, "/api/rooms");
+  assert.equal(listed.status, 200);
+  const lockedRow = listed.body.rooms.find((item) => item.id === locked.body.roomId);
+  const openRow = listed.body.rooms.find((item) => item.id === parked.body.roomId);
+  assert.ok(lockedRow);
+  assert.equal(lockedRow.locked, true);
+  assert.equal(lockedRow.free, 2);
+  assert.equal(lockedRow.password, undefined);
+  assert.equal(typeof lockedRow.age, "number");
+  assert.ok(openRow);
+  assert.equal(openRow.locked, false);
+  assert.equal(openRow.free, 3);
+
+  const keptStream = await new Promise((resolve, reject) => {
+    const req = http.get({ hostname: "127.0.0.1", port, path: `/api/rooms/${parkId}/stream?token=${parked.body.token}` }, (res) => {
+      res.once("data", () => resolve(req));
+    });
+    req.on("error", reject);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).status, 200);
+  keptStream.destroy();
+  await new Promise((resolve) => setTimeout(resolve, 2300));
+  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).status, 404);
+  const afterPark = await get(port, "/api/rooms");
+  assert.equal(afterPark.body.rooms.some((item) => item.id === parkId), false);
+
+  const lonely = await post(port, "/api/rooms", { name: "Пусто" });
+  assert.equal((await post(port, `/api/rooms/${lonely.body.roomId}/leave`, { token: lonely.body.token })).status, 200);
+  assert.equal((await post(port, `/api/rooms/${lonely.body.roomId}/join`, { name: "Пусто", token: lonely.body.token })).status, 404);
+
+  const quiet = await post(port, "/api/rooms", { name: "Тишина" });
+  const mates = [quiet.body.token];
+  for (const name of ["Нора", "Илья", "Оля"]) {
+    const joined = await post(port, `/api/rooms/${quiet.body.roomId}/join`, { name });
+    assert.equal(joined.status, 200, joined.body.error);
+    mates.push(joined.body.token);
+  }
+  for (const player of mates) {
+    assert.equal((await post(port, `/api/rooms/${quiet.body.roomId}/ready`, { token: player })).status, 200);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const playing = await post(port, `/api/rooms/${quiet.body.roomId}/join`, { token: quiet.body.token });
+  assert.ok(playing.body.game);
+  const gameStream = await new Promise((resolve, reject) => {
+    const req = http.get({ hostname: "127.0.0.1", port, path: `/api/rooms/${quiet.body.roomId}/stream?token=${quiet.body.token}` }, (res) => {
+      res.once("data", () => resolve(req));
+    });
+    req.on("error", reject);
+  });
+  gameStream.destroy();
+  await new Promise((resolve) => setTimeout(resolve, 2300));
+  assert.equal((await post(port, `/api/rooms/${quiet.body.roomId}/join`, { token: quiet.body.token })).status, 404);
+  assert.equal((await post(port, `/api/rooms/${table}/vote`, { token: made.body.token, seat: 1, yes: true })).status, 409);
+
+  const bench = await post(port, "/api/rooms", { name: "Судья" });
+  const victim = await post(port, `/api/rooms/${bench.body.roomId}/join`, { name: "Мишень" });
+  assert.equal(victim.status, 200);
+  assert.equal((await post(port, `/api/rooms/${bench.body.roomId}/vote`, { token: bench.body.token, seat: 0, yes: true })).status, 400);
+  assert.equal((await post(port, `/api/rooms/${bench.body.roomId}/vote`, { token: bench.body.token, seat: 1, yes: true })).status, 200);
+  const freed = await post(port, `/api/rooms/${bench.body.roomId}/join`, { token: bench.body.token });
+  assert.equal(freed.body.seats[1].filled, false);
+
+  const hall = await post(port, "/api/rooms", { name: "Стол" });
+  const side = await post(port, `/api/rooms/${hall.body.roomId}/join`, { name: "Левый" });
+  const edge = await post(port, `/api/rooms/${hall.body.roomId}/join`, { name: "Правый" });
+  assert.equal((await post(port, `/api/rooms/${hall.body.roomId}/vote`, { token: side.body.token, seat: 2, yes: true })).status, 200);
+  const openVote = await post(port, `/api/rooms/${hall.body.roomId}/join`, { token: hall.body.token });
+  assert.equal(openVote.body.vote.seat, 2);
+  assert.equal(openVote.body.vote.need, 2);
+  assert.equal((await post(port, `/api/rooms/${hall.body.roomId}/vote`, { token: hall.body.token, seat: 2, yes: false })).status, 200);
+  const spared = await post(port, `/api/rooms/${hall.body.roomId}/join`, { token: edge.body.token });
+  assert.equal(spared.body.seats[2].filled, true);
+  assert.equal(spared.body.vote, null);
+  assert.equal((await post(port, `/api/rooms/${hall.body.roomId}/vote`, { token: side.body.token, seat: 2, yes: true })).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const expired = await post(port, `/api/rooms/${hall.body.roomId}/join`, { token: hall.body.token });
+  assert.equal(expired.body.vote, null);
+  assert.equal(expired.body.seats[2].filled, true);
 });

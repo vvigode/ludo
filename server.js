@@ -5,6 +5,13 @@ const crypto = require("crypto");
 const Ludo = require("./game.js");
 
 const PORT = Number(process.env.PORT) || 8787;
+const PALETTE = [
+  "#2f7a28", "#1d6ea8", "#c9a227", "#8a245c",
+  "#d4652f", "#5b3d9e", "#c43b3b", "#148f86",
+  "#6b4423", "#3a5fcd", "#7a8f2a", "#d45a8a",
+  "#0e6b4f", "#8b3a2f", "#4c6a8a", "#a67c2d",
+];
+const accountFile = process.env.LUDO_ACCOUNTS || path.join(__dirname, "data", "accounts.json");
 const rooms = new Map();
 const files = {
   "/": "index.html",
@@ -47,6 +54,87 @@ function clean(value, fallback) {
   return name || fallback;
 }
 
+function roomPassword(value) {
+  return String(value || "").replace(/\s+/g, " ").trim().slice(0, 32);
+}
+
+function passwordOk(room, value) {
+  if (!room.password) return true;
+  return roomPassword(value) === room.password;
+}
+
+function clipId(value) {
+  const id = String(value || "");
+  return /^[a-zA-Z0-9_-]{8,64}$/.test(id) ? id : "";
+}
+
+function clipAvatar(value) {
+  const text = String(value || "");
+  if (!text.startsWith("data:image/jpeg;base64,")) return "";
+  if (text.length > 24000) return "";
+  return text;
+}
+
+function loadAccounts() {
+  try {
+    const data = JSON.parse(fs.readFileSync(accountFile, "utf8"));
+    return data && typeof data === "object" ? data : {};
+  } catch (error) {
+    return {};
+  }
+}
+
+const accounts = loadAccounts();
+
+function saveAccounts() {
+  try {
+    fs.mkdirSync(path.dirname(accountFile), { recursive: true });
+    fs.writeFileSync(accountFile, JSON.stringify(accounts));
+  } catch (error) {}
+}
+
+function rememberAccount(seat) {
+  if (!seat || !seat.account) return;
+  const prev = accounts[seat.account] || { wins: 0 };
+  accounts[seat.account] = {
+    id: seat.account,
+    nick: seat.name,
+    avatar: seat.avatar || prev.avatar || "",
+    wins: Number(prev.wins) || 0,
+  };
+  saveAccounts();
+}
+
+function nickOwner(name) {
+  const key = String(name || "").toLowerCase();
+  if (!key) return null;
+  return Object.values(accounts).find((item) => item && String(item.nick || "").toLowerCase() === key) || null;
+}
+
+function claimNick(seat) {
+  if (!seat) return false;
+  const owner = nickOwner(seat.name);
+  if (owner && owner.id !== seat.account) return false;
+  rememberAccount(seat);
+  return true;
+}
+
+function freeHue(room) {
+  const used = new Set(room.seats.filter(Boolean).map((seat) => seat.hue));
+  return PALETTE.find((hue) => !used.has(hue)) || PALETTE[0];
+}
+
+function openSeat(room, token, index, body) {
+  return {
+    token,
+    name: clean(body && body.name, Ludo.COLORS[index].name),
+    presence: "offline",
+    hue: freeHue(room),
+    avatar: clipAvatar(body && body.avatar),
+    account: clipId(body && body.account),
+  };
+}
+
 function freshCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
@@ -66,11 +154,17 @@ const COUNT_MS = Number(process.env.LUDO_COUNT_MS) || 5000;
 const BASE_GRACE = Number(process.env.LUDO_GRACE_MS) || 90000;
 const HOLD_ADD = Number(process.env.LUDO_HOLD_MS) || 180000;
 const HOLD_MAX = 15 * 60 * 1000;
+const PARK_MS = Number(process.env.LUDO_PARK_MS) || 30 * 60 * 1000;
+const GONE_MS = Number(process.env.LUDO_GONE_MS) || 15 * 60 * 1000;
+const LIFE_MS = Number(process.env.LUDO_LIFE_MS) || 6 * 60 * 60 * 1000;
+const VOTE_MS = Number(process.env.LUDO_VOTE_MS) || 30000;
 
 function publicSeat(seat, index) {
   const presence = seat && seat.presence === "away" ? "away" : seat && seat.presence === "online" ? "online" : "offline";
   return {
     color: Ludo.COLORS[index].id,
+    hue: seat && seat.hue ? seat.hue : "",
+    avatar: seat && seat.avatar ? seat.avatar : "",
     name: seat ? seat.name : Ludo.COLORS[index].name,
     filled: Boolean(seat),
     presence,
@@ -89,6 +183,8 @@ function view(room, token) {
     rest: room.rest || null,
     paused: Boolean(room.paused),
     count: room.countUntil ? Math.max(0, room.countUntil - Date.now()) : 0,
+    won: room.won >= 0 ? room.won : -1,
+    vote: votePublic(room, token),
   };
 }
 
@@ -130,8 +226,9 @@ function touch(room) {
 
 function signal(room) {
   const count = room.countUntil ? Math.max(0, room.countUntil - Date.now()) : 0;
-  const body = `event: presence\ndata: ${JSON.stringify({ seats: room.seats.map(publicSeat), count })}\n\n`;
+  const seats = room.seats.map(publicSeat);
   for (const client of room.streams) {
+    const body = `event: presence\ndata: ${JSON.stringify({ seats, count, vote: votePublic(room, client.token) })}\n\n`;
     try { client.res.write(body); } catch (error) { room.streams.delete(client); }
   }
 }
@@ -144,7 +241,28 @@ function copySeat(seat, patch) {
     ready: Boolean(seat.ready),
     extra: seat.extra || 0,
     deadline: seat.deadline || 0,
+    parked: Boolean(seat.parked),
+    hue: seat.hue || "",
+    avatar: seat.avatar || "",
+    account: seat.account || "",
   }, patch);
+}
+
+function award(room, index) {
+  if (room.won >= 0 || !room.game) return;
+  const mine = room.game.pieces.filter((piece) => piece.seat === index);
+  if (mine.length !== 4) return;
+  const home = mine.every((piece) => {
+    const cell = Ludo.Board.cell(piece.cell);
+    return cell && cell.kind === "HOME" && cell.side === index;
+  });
+  if (!home) return;
+  room.won = index;
+  const seat = room.seats[index];
+  if (seat && seat.account && accounts[seat.account]) {
+    accounts[seat.account].wins += 1;
+    saveAccounts();
+  }
 }
 
 function graceOf(seat) {
@@ -163,7 +281,12 @@ function dropSeat(room, token) {
   if (index < 0 || links(room, token) > 0 || room.game) return;
   clearCount(room);
   room.seats[index] = null;
+  if (!room.seats.some((item) => item)) {
+    closeRoom(room);
+    return;
+  }
   signal(room);
+  watchRoom(room);
 }
 
 function armKick(room, index) {
@@ -197,14 +320,162 @@ function clearCount(room) {
   room.countUntil = 0;
 }
 
+function closeRoom(room) {
+  if (!room || room.closed) return;
+  room.closed = true;
+  if (room.life) clearTimeout(room.life);
+  if (room.quiet) clearTimeout(room.quiet);
+  if (room.vote) clearTimeout(room.vote.timer);
+  room.kicks.forEach((timer) => clearTimeout(timer));
+  room.kicks.clear();
+  clearCount(room);
+  const note = "event: closed\ndata: {}\n\n";
+  for (const client of [...room.streams]) {
+    room.streams.delete(client);
+    try {
+      client.res.write(note);
+      client.res.end();
+    } catch (error) {}
+  }
+  rooms.delete(room.id);
+}
+
+function watchRoom(room) {
+  if (!room || room.closed || !rooms.has(room.id)) return;
+  if (room.quiet) {
+    clearTimeout(room.quiet);
+    room.quiet = null;
+  }
+  if (!room.seats.some((item) => item)) {
+    closeRoom(room);
+    return;
+  }
+  if (room.streams.size > 0) return;
+  const wait = room.game ? GONE_MS : PARK_MS;
+  room.quiet = setTimeout(() => {
+    room.quiet = null;
+    if (room.closed || room.streams.size > 0) return;
+    closeRoom(room);
+  }, wait);
+  room.quiet.unref();
+}
+
+function voteVoters(room, target) {
+  const list = [];
+  room.seats.forEach((seat, index) => {
+    if (seat && index !== target) list.push(index);
+  });
+  return list;
+}
+
+function votePublic(room, token) {
+  if (!room.vote) return null;
+  const voters = voteVoters(room, room.vote.seat);
+  let yes = 0;
+  let cast = "";
+  voters.forEach((index) => {
+    const mark = room.vote.ballots.get(room.seats[index].token);
+    if (mark === true) yes += 1;
+    if (room.seats[index].token === token) cast = mark === true ? "yes" : mark === false ? "no" : "";
+  });
+  return {
+    seat: room.vote.seat,
+    yes,
+    need: Math.floor(voters.length / 2) + 1,
+    left: Math.max(0, room.vote.until - Date.now()),
+    cast,
+  };
+}
+
+function clearVote(room) {
+  if (!room.vote) return;
+  clearTimeout(room.vote.timer);
+  room.vote = null;
+}
+
+function expel(room, index) {
+  const seat = room.seats[index];
+  if (!seat) return;
+  const token = seat.token;
+  clearKick(room, token);
+  room.seats[index] = null;
+  clearCount(room);
+  const note = "event: kicked\ndata: {}\n\n";
+  for (const client of [...room.streams]) {
+    if (client.token !== token) continue;
+    room.streams.delete(client);
+    try {
+      client.res.write(note);
+      client.res.end();
+    } catch (error) {}
+  }
+  if (!room.seats.some((item) => item)) {
+    closeRoom(room);
+    return;
+  }
+  syncCount(room);
+  signal(room);
+  watchRoom(room);
+}
+
+function tally(room) {
+  const vote = room.vote;
+  if (!vote || room.closed) return;
+  const voters = voteVoters(room, vote.seat);
+  if (!room.seats[vote.seat] || !voters.length) {
+    clearVote(room);
+    signal(room);
+    return;
+  }
+  let yes = 0;
+  let no = 0;
+  voters.forEach((index) => {
+    const mark = vote.ballots.get(room.seats[index].token);
+    if (mark === true) yes += 1;
+    else if (mark === false) no += 1;
+  });
+  const need = Math.floor(voters.length / 2) + 1;
+  if (yes >= need) {
+    const target = vote.seat;
+    clearVote(room);
+    expel(room, target);
+    return;
+  }
+  if (no > voters.length - need) clearVote(room);
+  signal(room);
+}
+
+function scrubVote(room) {
+  if (!room.vote || room.closed) return;
+  if (!room.seats[room.vote.seat]) {
+    clearVote(room);
+    signal(room);
+    return;
+  }
+  for (const key of [...room.vote.ballots.keys()]) {
+    if (seatOf(room, key) < 0) room.vote.ballots.delete(key);
+  }
+  tally(room);
+}
+
 function beginGame(room) {
   clearCount(room);
+  clearVote(room);
+  room.won = -1;
   room.game = Ludo.createGame({
     names: room.seats.map((seat) => seat.name),
     start: 0,
   });
   [...room.kicks.keys()].forEach((token) => clearKick(room, token));
   room.seats = room.seats.map((seat) => (seat ? copySeat(seat, { deadline: 0 }) : null));
+}
+
+function dropReady(room, index) {
+  const seat = room.seats[index];
+  if (!seat || !seat.ready) return false;
+  room.seats[index] = copySeat(seat, { ready: false });
+  syncCount(room);
+  return true;
 }
 
 function syncCount(room) {
@@ -234,7 +505,7 @@ function readBody(req) {
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > 4096) {
+      if (size > 65536) {
         req.destroy();
         reject(new Error("big"));
         return;
@@ -365,12 +636,39 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
   if (req.method === "GET" && (files[pathname] || heroFile(pathname) || audioFile(pathname))) return serveFile(res, pathname);
   try {
+    if (req.method === "GET" && pathname === "/api/board") {
+      const list = Object.values(accounts)
+        .filter((item) => item && item.nick)
+        .sort((a, b) => (b.wins || 0) - (a.wins || 0) || String(a.nick).localeCompare(String(b.nick), "ru"))
+        .slice(0, 12)
+        .map((item) => ({ nick: item.nick, wins: item.wins || 0, avatar: item.avatar || "" }));
+      return send(res, 200, { list });
+    }
+
+    if (req.method === "GET" && pathname === "/api/rooms") {
+      const now = Date.now();
+      const roomsList = [...rooms.values()]
+        .map((room) => {
+          const free = room.seats.filter((seat) => !seat).length;
+          if (free === 4) return null;
+          return {
+            id: room.id,
+            age: Math.max(0, now - (room.born || now)),
+            free,
+            locked: Boolean(room.password),
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.age - b.age);
+      return send(res, 200, { rooms: roomsList });
+    }
+
     if (req.method === "POST" && pathname === "/api/rooms") {
       const body = await readBody(req);
       const token = crypto.randomBytes(24).toString("hex");
       const room = {
         id: freshCode(),
-        seats: [{ token, name: clean(body.name, Ludo.COLORS[0].name), presence: "offline" }, null, null, null],
+        seats: [null, null, null, null],
         game: null,
         streams: new Set(),
         kicks: new Map(),
@@ -380,10 +678,16 @@ const server = http.createServer(async (req, res) => {
         liveG: 0,
         blockG: 0,
         rest: null,
+        won: -1,
+        born: Date.now(),
+        password: roomPassword(body.password),
+        vote: null,
       };
+      room.seats[0] = openSeat(room, token, 0, body);
+      if (!claimNick(room.seats[0])) return send(res, 409, { error: "Этот ник уже занят" });
       rooms.set(room.id, room);
-      const timer = setTimeout(() => rooms.delete(room.id), 6 * 60 * 60 * 1000);
-      timer.unref();
+      room.life = setTimeout(() => closeRoom(room), LIFE_MS);
+      room.life.unref();
       return send(res, 200, { token, ...view(room, token) });
     }
 
@@ -406,8 +710,9 @@ const server = http.createServer(async (req, res) => {
       const client = { token, res };
       const index = seatOf(room, token);
       clearKick(room, token);
-      room.seats[index] = copySeat(room.seats[index], { presence: "online", deadline: 0 });
+      room.seats[index] = copySeat(room.seats[index], { presence: "online", deadline: 0, parked: false });
       room.streams.add(client);
+      watchRoom(room);
       res.write(`data: ${JSON.stringify(view(room, token))}\n\n`);
       signal(room);
       if (room.live) res.write(`event: live\ndata: ${JSON.stringify({ seat: room.liveSeat, live: room.live })}\n\n`);
@@ -417,13 +722,19 @@ const server = http.createServer(async (req, res) => {
         clearInterval(beat);
         room.streams.delete(client);
         const index = seatOf(room, token);
-        if (index < 0 || links(room, token) > 0) return;
-        if (room.game) {
-          if (mark(room, index, "offline")) signal(room);
-          return;
+        if (index >= 0 && links(room, token) === 0) {
+          const dropped = dropReady(room, index);
+          if (room.seats[index].parked) {
+            room.seats[index] = copySeat(room.seats[index], { presence: "away", deadline: 0 });
+            signal(room);
+          } else if (room.game) {
+            if (mark(room, index, "offline") || dropped) signal(room);
+          } else {
+            armKick(room, index);
+            signal(room);
+          }
         }
-        armKick(room, index);
-        signal(room);
+        watchRoom(room);
       });
       return;
     }
@@ -435,18 +746,30 @@ const server = http.createServer(async (req, res) => {
       let token = String(body.token || "");
       let seat = seatOf(room, token);
       if (seat < 0) {
+        if (!passwordOk(room, body.password)) return send(res, 403, { error: "Неверный пароль" });
         const wanted = String(body.name || "").replace(/\s+/g, " ").trim().slice(0, 16);
         const same = wanted
           ? room.seats.findIndex((item) => item && item.name.toLowerCase() === wanted.toLowerCase())
           : -1;
         if (same >= 0) {
           token = adopt(room, same);
+          const current = room.seats[same];
+          const avatar = clipAvatar(body.avatar);
+          const owner = nickOwner(current.name);
+          const account = clipId(body.account);
+          room.seats[same] = copySeat(current, {
+            avatar: avatar || current.avatar || "",
+            account: owner ? owner.id : (account || current.account || ""),
+          });
+          rememberAccount(room.seats[same]);
           return send(res, 200, { token, ...view(room, token) });
         }
         seat = room.seats.findIndex((item) => !item);
         if (seat < 0) return send(res, 403, { error: "Стол уже полный" });
         token = crypto.randomBytes(24).toString("hex");
-        room.seats[seat] = { token, name: clean(body.name, Ludo.COLORS[seat].name), presence: "offline" };
+        const next = openSeat(room, token, seat, body);
+        if (!claimNick(next)) return send(res, 409, { error: "Этот ник уже занят" });
+        room.seats[seat] = next;
         touch(room);
       }
       return send(res, 200, { token, ...view(room, token) });
@@ -456,16 +779,50 @@ const server = http.createServer(async (req, res) => {
     const seat = seatOf(room, token);
     if (seat < 0) return send(res, 403, { error: "Нет места за столом" });
 
+    if (action === "menu") {
+      clearKick(room, token);
+      room.seats[seat] = copySeat(room.seats[seat], { parked: true, presence: "away", deadline: 0, ready: false });
+      syncCount(room);
+      signal(room);
+      return send(res, 200, { ok: true });
+    }
+
     if (action === "presence") {
       if (links(room, token) > 0) {
         clearKick(room, token);
         const current = room.seats[seat];
         const presence = body.away ? "away" : "online";
-        if (current.presence !== presence || current.deadline) {
-          room.seats[seat] = copySeat(current, { presence, deadline: 0 });
+        const ready = body.away ? false : current.ready;
+        if (current.presence !== presence || current.deadline || current.ready !== ready) {
+          room.seats[seat] = copySeat(current, { presence, deadline: 0, ready });
+          if (current.ready && !ready) syncCount(room);
           signal(room);
         }
       }
+      return send(res, 200, { ok: true });
+    }
+
+    if (action === "vote") {
+      if (room.game) return send(res, 409, { error: "Игра уже идёт" });
+      const target = Number(body.seat);
+      if (!Number.isInteger(target) || target < 0 || target > 3 || !room.seats[target]) {
+        return send(res, 400, { error: "Нет такого места" });
+      }
+      if (target === seat) return send(res, 400, { error: "Себя выгнать нельзя" });
+      const yes = Boolean(body.yes);
+      if (!room.vote && !yes) return send(res, 400, { error: "Голосования нет" });
+      if (room.vote && room.vote.seat !== target) return send(res, 409, { error: "Уже идёт другое голосование" });
+      if (!room.vote) {
+        const timer = setTimeout(() => {
+          if (!room.vote) return;
+          clearVote(room);
+          signal(room);
+        }, VOTE_MS);
+        timer.unref();
+        room.vote = { seat: target, ballots: new Map(), until: Date.now() + VOTE_MS, timer };
+      }
+      room.vote.ballots.set(token, yes);
+      tally(room);
       return send(res, 200, { ok: true });
     }
 
@@ -474,6 +831,32 @@ const server = http.createServer(async (req, res) => {
       const current = room.seats[seat];
       room.seats[seat] = copySeat(current, { ready: !current.ready });
       syncCount(room);
+      signal(room);
+      return send(res, 200, { ok: true });
+    }
+
+    if (action === "color") {
+      if (room.game) return send(res, 409, { error: "Игра уже идёт" });
+      const hue = String(body.color || "").toLowerCase();
+      if (!PALETTE.includes(hue)) return send(res, 400, { error: "Нет такого цвета" });
+      if (room.seats.some((item, index) => item && index !== seat && item.hue === hue)) {
+        return send(res, 409, { error: "Этот цвет уже занят" });
+      }
+      room.seats[seat] = copySeat(room.seats[seat], { hue });
+      signal(room);
+      return send(res, 200, { ok: true });
+    }
+
+    if (action === "profile") {
+      if (room.game) return send(res, 409, { error: "Игра уже идёт" });
+      const current = room.seats[seat];
+      const avatar = Object.prototype.hasOwnProperty.call(body, "avatar") ? clipAvatar(body.avatar) : current.avatar;
+      const next = copySeat(current, {
+        name: clean(body.name, current.name),
+        avatar,
+      });
+      if (!claimNick(next)) return send(res, 409, { error: "Этот ник уже занят" });
+      room.seats[seat] = next;
       signal(room);
       return send(res, 200, { ok: true });
     }
@@ -497,7 +880,14 @@ const server = http.createServer(async (req, res) => {
       room.game = null;
       room.rest = null;
       room.paused = false;
+      room.won = -1;
+      if (!room.seats.some((item) => item)) {
+        closeRoom(room);
+        return send(res, 200, { ok: true });
+      }
+      scrubVote(room);
       touch(room);
+      watchRoom(room);
       return send(res, 200, { ok: true });
     }
 
@@ -509,6 +899,7 @@ const server = http.createServer(async (req, res) => {
       });
       room.rest = null;
       room.paused = false;
+      room.won = -1;
       touch(room);
       return send(res, 200, view(room, token));
     }
@@ -564,6 +955,7 @@ const server = http.createServer(async (req, res) => {
       const step = Ludo.move(room.game, String(body.piece || ""), body.cell);
       if (!step.ok) return send(res, 409, { error: step.note });
       room.game = step.state;
+      award(room, seat);
       touch(room);
       return send(res, 200, view(room, token));
     }

@@ -45,6 +45,14 @@
   let roomId = "";
   let you = 0;
   let roster = [];
+  let vote = null;
+  let won = -1;
+  const PALETTE = [
+    "#2f7a28", "#1d6ea8", "#c9a227", "#8a245c",
+    "#d4652f", "#5b3d9e", "#c43b3b", "#148f86",
+    "#6b4423", "#3a5fcd", "#7a8f2a", "#d45a8a",
+    "#0e6b4f", "#8b3a2f", "#4c6a8a", "#a67c2d",
+  ];
   let seenStamp = -1;
   let source = null;
   let busy = false;
@@ -78,6 +86,10 @@
     screenLobby.hidden = name !== "lobby";
     screenTable.hidden = name !== "table";
     syncChrome(name);
+    if (name === "menu") {
+      loadLadder();
+      paintResume();
+    }
   }
 
   function bridge() {
@@ -93,8 +105,37 @@
   }
 
   function onBack() {
+    toMenu();
+  }
+
+  function paintResume() {
+    const button = document.querySelector("#resume");
+    const code = String(roomId || savedRoom() || "").toUpperCase();
+    const kept = code && ((roomId === code && token) || savedSeat(code));
+    button.hidden = !kept;
+    if (kept) button.textContent = `Вернуться в ${code}`;
+  }
+
+  async function toMenu() {
+    if (mode === "online" && roomId && token) {
+      try { await api(`/api/rooms/${roomId}/menu`, { token }); } catch (error) {}
+    }
     if (source) source.close();
     show("menu");
+  }
+
+  async function releaseOther(nextCode) {
+    const code = String(savedRoom() || "").toUpperCase();
+    const next = String(nextCode || "").toUpperCase();
+    if (!code || code === next) return;
+    const kept = savedSeat(code);
+    if (!kept) return;
+    try { await api(`/api/rooms/${code}/leave`, { token: kept }); } catch (error) {}
+    forgetSeat(code);
+    if (roomId === code) {
+      roomId = "";
+      token = "";
+    }
   }
 
   function syncChrome(screen) {
@@ -193,6 +234,163 @@
       sessionStorage.setItem(key, value);
       sessionStorage.setItem("ludo-last", room);
     } catch (error) {}
+  }
+
+  function freshId() {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function loadProfile() {
+    let data = null;
+    try { data = JSON.parse(localStorage.getItem("ludo-profile") || ""); } catch (error) { data = null; }
+    const id = data && /^[a-z0-9]{24}$/.test(data.id) ? data.id : freshId();
+    const nick = data && data.nick ? String(data.nick).slice(0, 16) : "";
+    const avatar = data && typeof data.avatar === "string" && data.avatar.startsWith("data:image/jpeg;base64,") ? data.avatar : "";
+    return { id, nick, avatar };
+  }
+
+  function saveProfile(patch) {
+    const next = Object.assign(loadProfile(), patch || {});
+    next.nick = String(next.nick || "").replace(/\s+/g, " ").trim().slice(0, 16);
+    if (!String(next.avatar || "").startsWith("data:image/jpeg;base64,")) next.avatar = "";
+    try { localStorage.setItem("ludo-profile", JSON.stringify(next)); } catch (error) {}
+    return next;
+  }
+
+  function profileBody() {
+    const field = document.querySelector("#my-name");
+    const profile = saveProfile({ nick: field ? field.value : "" });
+    return { name: profile.nick, account: profile.id, avatar: profile.avatar };
+  }
+
+  function paintProfile() {
+    const profile = loadProfile();
+    const face = document.querySelector("#profile-face");
+    const empty = document.querySelector("#profile-empty");
+    if (!face) return;
+    if (profile.avatar) {
+      face.src = profile.avatar;
+      face.hidden = false;
+      if (empty) empty.hidden = true;
+    } else {
+      face.removeAttribute("src");
+      face.hidden = true;
+      if (empty) empty.hidden = false;
+    }
+  }
+
+  function fitAvatar(file) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        const size = 96;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const scale = Math.max(size / img.width, size / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL("image/jpeg", 0.62));
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("bad"));
+      };
+      img.src = url;
+    });
+  }
+
+  function glowOf(hex) {
+    const n = Number.parseInt(String(hex).slice(1), 16);
+    if (!Number.isFinite(n)) return "rgba(255, 209, 0, 0.7)";
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, 0.72)`;
+  }
+
+  function paintHues() {
+    for (let index = 0; index < 4; index += 1) {
+      const hue = roster[index] && roster[index].hue;
+      if (!hue) continue;
+      boardEl.style.setProperty(`--c${index}`, hue);
+      boardEl.style.setProperty(`--e${index}`, glowOf(hue));
+    }
+  }
+
+  async function loadLadder() {
+    const list = document.querySelector("#ladder");
+    if (!list) return;
+    let data = { list: [] };
+    try {
+      const response = await fetch("/api/board");
+      data = await response.json();
+    } catch (error) {
+      data = { list: [] };
+    }
+    list.replaceChildren();
+    const rows = Array.isArray(data.list) ? data.list : [];
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "Пока пусто. Победа - все четыре фишки в своём доме.";
+      list.append(empty);
+      return;
+    }
+    rows.forEach((item, index) => {
+      const place = index + 1;
+      const wins = Number(item.wins) || 0;
+      const row = document.createElement("li");
+      row.append(rankMark(place));
+      const name = document.createElement("b");
+      if (item.avatar) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.src = item.avatar;
+        name.append(img);
+      }
+      name.append(document.createTextNode(item.nick || ""));
+      const score = document.createElement("span");
+      score.textContent = winsWord(wins);
+      row.append(name, score);
+      list.append(row);
+    });
+  }
+
+  function winsWord(count) {
+    const n = Math.abs(count);
+    const tail = n % 100;
+    const last = n % 10;
+    const word = tail > 10 && tail < 20 ? "побед" : last === 1 ? "победа" : last > 1 && last < 5 ? "победы" : "побед";
+    return `${count} ${word}`;
+  }
+
+  function rankMark(place) {
+    if (place > 3) {
+      const text = document.createElement("span");
+      text.className = "place";
+      text.textContent = String(place);
+      return text;
+    }
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("cup", ["gold", "silver", "bronze"][place - 1]);
+    svg.innerHTML = '<path d="M8.5 3.5L15.5 3.5L17 5L17 9.457L16.652 10.417L14.95 12.46L13.797 13L10.203 13L9.05 12.46L7.348 10.417L7 9.457L7 5L8.5 3.5Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linejoin="miter"/><path d="M9.05 17.5L14.95 17.5L16 18.55L16 19.95L14.95 21L9.05 21L8 19.95L8 18.55L9.05 17.5Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linejoin="miter"/><path d="M7 5.5L4.55 5.5L3.5 6.55L3.5 7.891L4.029 8.802L7 10.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="miter"/><path d="M17 5.5L19.45 5.5L20.5 6.55L20.5 7.891L19.971 8.802L17 10.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="miter"/><path d="M12 13L12 17.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="miter"/>';
+    return svg;
+  }
+
+  function pushProfile() {
+    if (mode !== "online" || !roomId || !token || game) return Promise.resolve();
+    return api(`/api/rooms/${roomId}/profile`, Object.assign({ token }, profileBody())).catch((error) => {
+      document.querySelector("#menu-error").textContent = error.message;
+      const lead = document.querySelector("#lobby .lead");
+      if (lead && !screenLobby.hidden) lead.textContent = error.message;
+      throw error;
+    });
   }
 
   function forgetSeat(code) {
@@ -496,6 +694,8 @@
       const button = document.createElement("button");
       button.type = "button";
       button.className = `piece ${Ludo.COLORS[mark.piece.seat].id}`;
+      const hue = roster[mark.piece.seat] && roster[mark.piece.seat].hue;
+      if (hue) button.style.setProperty("--piece", hue);
       if (mark.piece.seat === game.turn) button.classList.add("turn");
       if (mark.piece.id === picked) button.classList.add("picked");
       button.dataset.piece = mark.piece.id;
@@ -1295,27 +1495,39 @@
     });
   }
 
-  function mountHero(plate, hero) {
+  function mountHero(plate, hero, avatar) {
+    const key = avatar ? `face:${avatar.length}:${avatar.slice(-32)}` : hero.id;
     const ready = plate.querySelector(".portrait");
-    if (ready && ready.dataset.hero === hero.id) return;
+    if (ready && ready.dataset.hero === key) return;
     plate.replaceChildren();
     const stage = document.createElement("div");
     stage.className = "portrait";
-    stage.dataset.hero = hero.id;
+    stage.dataset.hero = key;
     const face = document.createElement("img");
     face.className = "hero-gif";
     face.alt = "";
-    face.dataset.play = hero.idle.src;
-    face.dataset.poster = hero.idle.poster;
-    face.src = portraitStill ? hero.idle.poster : hero.idle.src;
-    face.setAttribute("aria-label", `${hero.name}, ${hero.factionName}`);
+    if (avatar) {
+      face.src = avatar;
+      face.dataset.play = avatar;
+      face.dataset.poster = avatar;
+      face.style.objectPosition = "center";
+      face.alt = "Аватар";
+    } else {
+      face.dataset.play = hero.idle.src;
+      face.dataset.poster = hero.idle.poster;
+      face.src = portraitStill ? hero.idle.poster : hero.idle.src;
+      face.setAttribute("aria-label", `${hero.name}, ${hero.factionName}`);
+    }
     const motes = document.createElement("canvas");
     motes.className = "motes";
     motes.setAttribute("aria-hidden", "true");
-    stage.append(face, motes);
+    if (avatar) stage.append(face);
+    else stage.append(face, motes);
     plate.append(stage);
-    const node = { stage, motes, hero, bits: null };
-    stages.set(hero.id, node);
+    if (!avatar) {
+      const node = { stage, motes, hero, bits: null };
+      stages.set(hero.id, node);
+    }
     if (!portraitLoop && !portraitStill) portraitLoop = requestAnimationFrame(tickPortraits);
   }
 
@@ -1328,7 +1540,13 @@
       if (!plate || !hero) return;
       plate.className = `nameplate ${faceName} ${Ludo.COLORS[index].id}`;
       if (index === game.turn) plate.classList.add("active");
-      mountHero(plate, hero);
+      const hue = roster[index] && roster[index].hue;
+      if (hue) {
+        plate.style.setProperty("--frame", hue);
+        plate.style.setProperty("--glow", glowOf(hue));
+      }
+      const avatar = roster[index] && roster[index].avatar;
+      mountHero(plate, hero, avatar || "");
       markPresence(plate, mode === "online" ? presenceKind(roster[index]) : "");
     });
   }
@@ -1383,11 +1601,14 @@
 
   function renderTable() {
     const seat = viewer();
+    paintHues();
     const line = game.log[game.log.length - 1] || "";
     document.querySelector("#table-kicker").textContent = mode === "online" ? `Комната ${roomId}` : "За одним экраном";
     const hint = paused ? "Пауза" : Ludo.hint(game);
     const changed = statusLine.textContent !== hint;
     statusLine.className = Ludo.COLORS[game.turn].id;
+    const turnHue = roster[game.turn] && roster[game.turn].hue;
+    statusLine.style.color = turnHue || "";
     statusLine.textContent = hint;
     if (changed) {
       void statusLine.offsetWidth;
@@ -1451,14 +1672,21 @@
     document.querySelector("#room-link").value = link;
     const list = document.querySelector("#lobby-seats");
     list.replaceChildren();
-    data.seats.forEach((seat) => {
+    data.seats.forEach((seat, index) => {
       const item = document.createElement("li");
       item.className = `seat ${seat.color}${seat.filled ? "" : " empty"}${seat.ready ? " ready" : ""}`;
+      if (seat.hue) item.style.setProperty("--piece", seat.hue);
       const name = document.createElement("b");
       const mark = document.createElement("i");
       mark.className = "swatch";
       const label = seat.filled ? seat.name : "Ждём";
-      name.append(mark, document.createTextNode(` ${label}`));
+      if (seat.avatar) {
+        const face = document.createElement("img");
+        face.className = "seat-face";
+        face.alt = "";
+        face.src = seat.avatar;
+        name.append(face, document.createTextNode(` ${label}`));
+      } else name.append(mark, document.createTextNode(` ${label}`));
       item.append(name);
       const kind = presenceKind(seat);
       const state = document.createElement("span");
@@ -1469,7 +1697,67 @@
         state.textContent = presenceWord(kind, seat.until || 0);
       }
       item.append(state);
+      if (seat.filled && you >= 0 && index !== you) {
+        const row = document.createElement("span");
+        row.className = "kick";
+        if (vote && vote.seat === index && vote.cast === "") {
+          const agree = document.createElement("button");
+          agree.type = "button";
+          agree.className = "ghost";
+          agree.textContent = "За";
+          agree.addEventListener("click", () => roomPost("vote", { seat: index, yes: true }));
+          const deny = document.createElement("button");
+          deny.type = "button";
+          deny.className = "ghost";
+          deny.textContent = "Против";
+          deny.addEventListener("click", () => roomPost("vote", { seat: index, yes: false }));
+          row.append(agree, deny);
+          item.append(row);
+        } else if (!vote) {
+          const kick = document.createElement("button");
+          kick.type = "button";
+          kick.className = "ghost";
+          kick.textContent = "Выгнать";
+          kick.addEventListener("click", () => roomPost("vote", { seat: index, yes: true }));
+          row.append(kick);
+          item.append(row);
+        }
+      }
       list.append(item);
+    });
+    const banner = document.querySelector("#lobby-vote");
+    if (banner) {
+      if (!vote || !roster[vote.seat] || !roster[vote.seat].filled) {
+        banner.hidden = true;
+        banner.textContent = "";
+      } else {
+        banner.hidden = false;
+        banner.textContent = `Выгнать ${roster[vote.seat].name}: ${vote.yes} из ${vote.need}`;
+      }
+    }
+    renderPalette();
+  }
+
+  function renderPalette() {
+    const box = document.querySelector("#palette");
+    if (!box) return;
+    box.replaceChildren();
+    const mine = you >= 0 ? roster[you] : null;
+    if (!mine || !mine.filled) return;
+    PALETTE.forEach((hue, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.style.background = hue;
+      button.setAttribute("aria-label", `Цвет ${index + 1}`);
+      const taken = roster.some((seat, at) => seat && seat.filled && seat.hue === hue && at !== you);
+      const mineHue = mine.hue === hue;
+      button.disabled = taken;
+      button.className = mineHue ? "on" : taken ? "taken" : "";
+      button.setAttribute("aria-pressed", mineHue ? "true" : "false");
+      if (taken) button.setAttribute("aria-label", `Цвет ${index + 1}, занят`);
+      else if (mineHue) button.setAttribute("aria-label", `Цвет ${index + 1}, ваш`);
+      button.addEventListener("click", () => roomPost("color", { color: hue }));
+      box.append(button);
     });
   }
 
@@ -1489,6 +1777,7 @@
     watch = null;
     landed = null;
     paused = false;
+    won = -1;
     takeCount(0);
     leaving = true;
     if (code) document.querySelector("#code").value = code;
@@ -1512,6 +1801,7 @@
       rememberSeat(roomId, token);
     }
     if (Array.isArray(data.seats)) takeSeats(data.seats);
+    vote = data.vote || null;
     paused = Boolean(data.paused);
     takeCount(Number(data.count) || 0);
     paintReady();
@@ -1534,6 +1824,13 @@
     renderTable();
     cueHeroes(prev, game);
     if (pieceShifted(prev, data.game)) tableSound("place");
+    const nextWon = Number.isInteger(data.won) ? data.won : -1;
+    if (nextWon >= 0 && nextWon !== won) {
+      const who = roster[nextWon] && roster[nextWon].name;
+      if (who) noticeLine.textContent = `Победа: ${who}`;
+      loadLadder();
+    }
+    won = nextWon;
   }
 
   async function api(url, body) {
@@ -1547,12 +1844,13 @@
     return data;
   }
 
-  function reportPresence() {
+  function reportPresence(gone) {
     if (mode !== "online" || leaving || !roomId || !token) return;
     fetch(`/api/rooms/${roomId}/presence`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token, away: document.hidden }),
+      body: JSON.stringify({ token, away: gone ? true : document.hidden }),
+      keepalive: Boolean(gone),
     }).catch(() => {});
   }
 
@@ -1608,6 +1906,30 @@
     button.setAttribute("aria-pressed", on ? "true" : "false");
   }
 
+  function lostRoom(message) {
+    const code = roomId;
+    leaving = true;
+    if (source) source.close();
+    source = null;
+    stopThrow();
+    hideSling();
+    forgetSeat(code);
+    token = "";
+    roomId = "";
+    you = -1;
+    seenStamp = -1;
+    game = null;
+    hand = null;
+    drag = null;
+    watch = null;
+    landed = null;
+    paused = false;
+    won = -1;
+    leaving = false;
+    show("menu");
+    document.querySelector("#menu-error").textContent = message;
+  }
+
   function openStream() {
     if (source) source.close();
     source = new EventSource(`/api/rooms/${roomId}/stream?token=${encodeURIComponent(token)}`);
@@ -1618,33 +1940,15 @@
       try { data = JSON.parse(event.data); } catch (error) { return; }
       if (!data || !Array.isArray(data.seats)) return;
       takeSeats(data.seats);
+      vote = data.vote || null;
       takeCount(Number(data.count) || 0);
       paintReady();
       if (!screenLobby.hidden) renderLobby({ roomId, seats: roster });
       if (!screenTable.hidden && game) renderSeats();
     });
-    source.addEventListener("moved", () => {
-      const code = roomId;
-      leaving = true;
-      source.close();
-      source = null;
-      stopThrow();
-      hideSling();
-      forgetSeat(code);
-      token = "";
-      roomId = "";
-      you = -1;
-      seenStamp = -1;
-      game = null;
-      hand = null;
-      drag = null;
-      watch = null;
-      landed = null;
-      paused = false;
-      leaving = false;
-      show("menu");
-      document.querySelector("#menu-error").textContent = "Партия открыта на другом устройстве";
-    });
+    source.addEventListener("moved", () => lostRoom("Партия открыта на другом устройстве"));
+    source.addEventListener("closed", () => lostRoom("Комната не найдена"));
+    source.addEventListener("kicked", () => lostRoom("Вас выгнали из комнаты"));
     source.addEventListener("live", (event) => {
       let data = null;
       try { data = JSON.parse(event.data); } catch (error) { return; }
@@ -1709,7 +2013,10 @@
     error.textContent = "";
     try {
       seenStamp = -1;
-      const data = await api("/api/rooms", { name: document.querySelector("#my-name").value });
+      await releaseOther("");
+      const data = await api("/api/rooms", Object.assign(profileBody(), {
+        password: document.querySelector("#make-pass").value,
+      }));
       token = data.token;
       roomId = data.roomId;
       mode = "online";
@@ -1740,15 +2047,9 @@
     }
   });
 
-  document.querySelector("#lobby-menu").addEventListener("click", () => {
-    if (source) source.close();
-    show("menu");
-  });
+  document.querySelector("#lobby-menu").addEventListener("click", () => toMenu());
 
-  document.querySelector("#table-menu").addEventListener("click", () => {
-    if (source) source.close();
-    show("menu");
-  });
+  document.querySelector("#table-menu").addEventListener("click", () => toMenu());
 
   async function leaveRoom() {
     const code = roomId;
@@ -1787,8 +2088,104 @@
   document.querySelector("#menu-rules").addEventListener("click", () => rulesBox.showModal());
   document.querySelector("#table-rules").addEventListener("click", () => rulesBox.showModal());
   document.querySelector("#close-rules").addEventListener("click", () => rulesBox.close());
+  document.querySelector("#open-rooms").addEventListener("click", () => openRooms());
+  document.querySelector("#close-rooms").addEventListener("click", () => document.querySelector("#rooms").close());
+  function seatsWord(count) {
+    const mod10 = count % 10;
+    const mod100 = count % 100;
+    if (mod100 >= 11 && mod100 <= 14) return `${count} свободных мест`;
+    if (mod10 === 1) return `${count} свободное место`;
+    if (mod10 >= 2 && mod10 <= 4) return `${count} свободных места`;
+    return `${count} свободных мест`;
+  }
 
-  async function joinRoom(code, name, saved, hold) {
+  function ageWord(ms) {
+    const minutes = Math.max(0, Math.floor(Number(ms) / 60000));
+    if (minutes < 1) return "только что";
+    if (minutes < 60) return `${minutes} мин`;
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? `${hours} ч ${rest} мин` : `${hours} ч`;
+  }
+
+  async function openRooms() {
+    openAudio();
+    const box = document.querySelector("#rooms");
+    const list = document.querySelector("#room-list");
+    const empty = document.querySelector("#rooms-empty");
+    list.replaceChildren();
+    empty.hidden = true;
+    box.showModal();
+    let payload = {};
+    try {
+      const response = await fetch("/api/rooms");
+      payload = await response.json();
+    } catch (error) {
+      empty.hidden = false;
+      empty.textContent = "Не вышло загрузить комнаты";
+      return;
+    }
+    const rooms = Array.isArray(payload.rooms) ? payload.rooms : [];
+    empty.hidden = rooms.length > 0;
+    empty.textContent = "Сейчас никого нет.";
+    rooms.forEach((room) => {
+      const code = String(room.id || "");
+      const row = document.createElement("li");
+      row.className = "room-row";
+      const title = document.createElement("b");
+      title.textContent = code;
+      const meta = document.createElement("span");
+      meta.className = "room-meta";
+      const bits = [ageWord(room.age)];
+      if (room.locked) bits.push("с паролем");
+      bits.push(room.free > 0 ? seatsWord(room.free) : "мест нет");
+      meta.textContent = bits.join(", ");
+      row.append(title, meta);
+      if (room.free > 0) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost";
+        button.textContent = "Войти";
+        let pass = null;
+        button.addEventListener("click", () => {
+          if (room.locked && !pass) {
+            const ask = document.createElement("div");
+            ask.className = "ask";
+            pass = document.createElement("input");
+            pass.type = "password";
+            pass.maxLength = 32;
+            pass.placeholder = "Пароль";
+            pass.setAttribute("aria-label", `Пароль комнаты ${code}`);
+            pass.autocomplete = "off";
+            ask.append(pass, button);
+            row.append(ask);
+            pass.focus();
+            return;
+          }
+          if (room.locked && !String(pass.value || "").trim()) {
+            pass.focus();
+            return;
+          }
+          const secret = pass ? pass.value : "";
+          document.querySelector("#code").value = code;
+          document.querySelector("#join-pass").value = secret;
+          box.close();
+          joinRoom(code, document.querySelector("#my-name").value, savedSeat(code), false, secret);
+        });
+        row.append(button);
+      }
+      list.append(row);
+    });
+  }
+
+  document.querySelector("#resume").addEventListener("click", () => {
+    openAudio();
+    const code = String(roomId || savedRoom() || "").toUpperCase();
+    const saved = roomId === code && token ? token : savedSeat(code);
+    joinRoom(code, document.querySelector("#my-name").value, saved, false, "");
+  });
+
+  async function joinRoom(code, name, saved, hold, password) {
     const error = document.querySelector("#menu-error");
     error.textContent = "";
     if (!code) {
@@ -1803,7 +2200,13 @@
     }
     try {
       seenStamp = -1;
-      const data = await api(`/api/rooms/${code}/join`, { name, token: saved });
+      await releaseOther(code);
+      const body = profileBody();
+      if (!body.name && name) body.name = String(name).slice(0, 16);
+      const data = await api(`/api/rooms/${code}/join`, Object.assign({
+        token: saved,
+        password: password === undefined ? document.querySelector("#join-pass").value : password,
+      }, body));
       token = data.token;
       roomId = data.roomId;
       mode = "online";
@@ -1812,6 +2215,7 @@
       openStream();
       applyOnline(data);
     } catch (err) {
+      if (err.message === "Комната не найдена") forgetSeat(code);
       if (!hold) {
         error.textContent = err.message;
         show("menu");
@@ -1821,7 +2225,7 @@
       document.querySelector("#room-code").textContent = code;
       const lead = document.querySelector("#lobby .lead");
       if (lead) lead.textContent = err.message;
-      if (err.message === "Комната не найдена") forgetSeat(code);
+      if (err.message === "Комната не найдена") paintResume();
     }
   }
 
@@ -1835,12 +2239,38 @@
     pauseApp();
     reportPresence();
   });
-  window.addEventListener("pagehide", reportPresence);
+  window.addEventListener("pagehide", () => reportPresence(true));
   window.addEventListener("load", fitViewport);
   const fromUrl = (new URLSearchParams(location.search).get("room") || "").toUpperCase();
   const preset = /^[A-HJ-NP-Z2-9]{4}$/.test(fromUrl) ? fromUrl : savedRoom();
   const known = maxName();
-  if (known) document.querySelector("#my-name").value = known;
+  const kept = loadProfile();
+  const nameField = document.querySelector("#my-name");
+  if (kept.nick) nameField.value = kept.nick;
+  else if (known) nameField.value = known;
+  paintProfile();
+  loadLadder();
+  nameField.addEventListener("change", () => {
+    const previous = loadProfile().nick;
+    saveProfile({ nick: nameField.value });
+    pushProfile().catch(() => {
+      saveProfile({ nick: previous });
+      nameField.value = previous;
+    });
+  });
+  document.querySelector("#profile-file").addEventListener("change", async (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const avatar = await fitAvatar(file);
+      saveProfile({ avatar, nick: nameField.value });
+      paintProfile();
+      pushProfile();
+    } catch (error) {
+      document.querySelector("#menu-error").textContent = "Не вышло прочитать картинку";
+    }
+  });
   if (preset) {
     document.querySelector("#code").value = preset;
     const saved = savedSeat(preset);
