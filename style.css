@@ -50,6 +50,8 @@ button { -webkit-tap-highlight-color: transparent; user-select: none; }
 }
 
 .screen[hidden] { display: none; }
+html.resume #menu { display: none; }
+html.resume #lobby[hidden] { display: grid; }
 
 .menu {
   width: min(1080px, 100%);

@@ -67,6 +67,7 @@
   sling.style.display = "none";
 
   function show(name) {
+    document.documentElement.classList.remove("resume");
     screenMenu.hidden = name !== "menu";
     screenLobby.hidden = name !== "lobby";
     screenTable.hidden = name !== "table";
@@ -165,11 +166,40 @@
     }
   }
 
+  function savedRoom() {
+    try {
+      const code = (localStorage.getItem("ludo-last") || sessionStorage.getItem("ludo-last") || "").toUpperCase();
+      return /^[A-HJ-NP-Z2-9]{4}$/.test(code) ? code : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
   function rememberSeat(code, value) {
     if (!code || !value) return;
     const key = seatKey(code);
-    try { localStorage.setItem(key, value); } catch (error) {}
-    try { sessionStorage.setItem(key, value); } catch (error) {}
+    const room = String(code).toUpperCase();
+    try {
+      localStorage.setItem(key, value);
+      localStorage.setItem("ludo-last", room);
+    } catch (error) {}
+    try {
+      sessionStorage.setItem(key, value);
+      sessionStorage.setItem("ludo-last", room);
+    } catch (error) {}
+  }
+
+  function forgetSeat(code) {
+    const key = seatKey(code);
+    const room = String(code || "").toUpperCase();
+    try {
+      localStorage.removeItem(key);
+      if (localStorage.getItem("ludo-last") === room) localStorage.removeItem("ludo-last");
+    } catch (error) {}
+    try {
+      sessionStorage.removeItem(key);
+      if (sessionStorage.getItem("ludo-last") === room) sessionStorage.removeItem("ludo-last");
+    } catch (error) {}
   }
 
   function showRoom(code) {
@@ -1344,6 +1374,8 @@
   }
 
   function renderLobby(data) {
+    const lead = document.querySelector("#lobby .lead");
+    if (lead) lead.textContent = "Нужны четыре игрока. Каждый открывает ссылку у себя.";
     document.querySelector("#room-code").textContent = data.roomId;
     const link = `${location.origin}${location.pathname}?room=${data.roomId}`;
     document.querySelector("#room-link").value = link;
@@ -1526,12 +1558,18 @@
   document.querySelector("#table-rules").addEventListener("click", () => rulesBox.showModal());
   document.querySelector("#close-rules").addEventListener("click", () => rulesBox.close());
 
-  async function joinRoom(code, name, saved) {
+  async function joinRoom(code, name, saved, hold) {
     const error = document.querySelector("#menu-error");
     error.textContent = "";
     if (!code) {
       error.textContent = "Введите код комнаты";
       return;
+    }
+    if (hold) {
+      document.querySelector("#room-code").textContent = code;
+      const lead = document.querySelector("#lobby .lead");
+      if (lead) lead.textContent = "Возвращаемся в комнату";
+      show("lobby");
     }
     try {
       seenStamp = -1;
@@ -1544,8 +1582,16 @@
       openStream();
       applyOnline(data);
     } catch (err) {
-      error.textContent = err.message;
-      show("menu");
+      if (!hold) {
+        error.textContent = err.message;
+        show("menu");
+        return;
+      }
+      show("lobby");
+      document.querySelector("#room-code").textContent = code;
+      const lead = document.querySelector("#lobby .lead");
+      if (lead) lead.textContent = err.message;
+      if (err.message === "Комната не найдена") forgetSeat(code);
     }
   }
 
@@ -1556,13 +1602,13 @@
   if (window.visualViewport) window.visualViewport.addEventListener("resize", fitViewport);
   document.addEventListener("visibilitychange", pauseApp);
   window.addEventListener("load", fitViewport);
-  const preset = new URLSearchParams(location.search).get("room");
+  const fromUrl = (new URLSearchParams(location.search).get("room") || "").toUpperCase();
+  const preset = /^[A-HJ-NP-Z2-9]{4}$/.test(fromUrl) ? fromUrl : savedRoom();
   const known = maxName();
   if (known) document.querySelector("#my-name").value = known;
   if (preset) {
-    const code = preset.toUpperCase();
-    document.querySelector("#code").value = code;
-    const saved = savedSeat(code);
-    if (saved) joinRoom(code, known, saved);
+    document.querySelector("#code").value = preset;
+    const saved = savedSeat(preset);
+    if (saved) joinRoom(preset, known, saved, true);
   }
 })();

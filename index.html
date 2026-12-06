@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <title>Лудо</title>
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get("room") || "";
+        var room = (q || localStorage.getItem("ludo-last") || sessionStorage.getItem("ludo-last") || "").toUpperCase();
+        var token = room && (localStorage.getItem("ludo-" + room) || sessionStorage.getItem("ludo-" + room));
+        if (token) document.documentElement.classList.add("resume");
+      } catch (error) {}
+    })();
+  </script>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Philosopher:wght@400;700&display=swap">
   <link rel="stylesheet" href="/style.css">
   <script async src="https://st.max.ru/js/max-web-app.js"></script>
