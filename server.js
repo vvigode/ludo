@@ -209,7 +209,10 @@ function adopt(room, index) {
 }
 
 function touch(room) {
-  room.blockG = Math.max(room.blockG || 0, room.liveG || 0);
+  if (!Array.isArray(room.block)) room.block = [0, 0, 0, 0];
+  if (room.liveSeat >= 0) {
+    room.block[room.liveSeat] = Math.max(room.block[room.liveSeat] || 0, room.liveG || 0);
+  }
   if (room.live) {
     room.live = null;
     room.liveSeat = -1;
@@ -676,7 +679,7 @@ const server = http.createServer(async (req, res) => {
         live: null,
         liveSeat: -1,
         liveG: 0,
-        blockG: 0,
+        block: [0, 0, 0, 0],
         rest: null,
         won: -1,
         born: Date.now(),
@@ -917,7 +920,8 @@ const server = http.createServer(async (req, res) => {
     if (action === "live") {
       const g = Number(body.g);
       if (!Number.isInteger(g) || g < 1 || g > 1000000) return send(res, 400, { error: "Не понял жест" });
-      if (g <= (room.blockG || 0)) return send(res, 200, { ok: true });
+      if (!Array.isArray(room.block)) room.block = [0, 0, 0, 0];
+      if (g <= (room.block[seat] || 0)) return send(res, 200, { ok: true });
       const live = clipLive(body);
       if (live === undefined) return send(res, 400, { error: "Не понял жест" });
       if (live && live.kind !== "drag" && !throwing(room.game)) return send(res, 200, { ok: true });
