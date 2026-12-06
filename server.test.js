@@ -140,4 +140,19 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   assert.equal(stale.status, 200);
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(events.slice(before).some((item) => item.type === "live" && item.data.live && item.data.live.kind === "fly"), false);
+
+  const fresh = await post(port, "/api/rooms", { name: "Семён" });
+  const code = fresh.body.roomId;
+  const host = fresh.body.token;
+  const guest = await post(port, `/api/rooms/${code}/join`, { name: "Гость" });
+  const left = await post(port, `/api/rooms/${code}/leave`, { token: host });
+  assert.equal(left.status, 200);
+  const stayed = await post(port, `/api/rooms/${code}/join`, { name: "Гость", token: guest.body.token });
+  assert.equal(stayed.body.you, 1);
+  assert.equal(stayed.body.game, null);
+  assert.equal(stayed.body.seats[0].filled, false);
+  assert.equal(stayed.body.seats[1].name, "Гость");
+  const returned = await post(port, `/api/rooms/${code}/join`, { name: "Семён" });
+  assert.equal(returned.body.you, 0);
+  assert.equal(returned.body.seats[0].name, "Семён");
 });

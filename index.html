@@ -58,7 +58,10 @@
     <ol id="lobby-seats" class="seats"></ol>
     <button type="button" id="copy" class="primary">Скопировать ссылку</button>
     <input id="room-link" readonly aria-label="Ссылка комнаты">
-    <button type="button" id="lobby-menu" class="text">В меню</button>
+    <div class="lobby-links">
+      <button type="button" id="lobby-menu" class="text">В меню</button>
+      <button type="button" id="lobby-leave" class="text">Покинуть</button>
+    </div>
   </section>
 
   <section id="table" class="screen play" hidden>
@@ -87,6 +90,7 @@
         <button type="button" id="pass" class="ghost" hidden>Передать ход</button>
         <button type="button" id="table-rules" class="ghost">Правила</button>
         <button type="button" id="table-menu" class="ghost">В меню</button>
+        <button type="button" id="table-leave" class="ghost">Покинуть</button>
       </div>
     </footer>
   </section>

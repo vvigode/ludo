@@ -39,6 +39,7 @@
   const rulesBox = document.querySelector("#rules");
 
   let mode = "local";
+  let leaving = false;
   let game = null;
   let token = "";
   let roomId = "";
@@ -1394,6 +1395,7 @@
   }
 
   function applyOnline(data) {
+    if (leaving) return;
     if (!data || typeof data.stamp !== "number") return;
     if (data.roomId === roomId && data.stamp === seenStamp) return;
     roomId = data.roomId;
@@ -1543,6 +1545,48 @@
     if (source) source.close();
     show("menu");
   });
+
+  async function leaveRoom() {
+    const code = roomId;
+    if (mode !== "online" || !code || !token) {
+      if (source) source.close();
+      show("menu");
+      return;
+    }
+    leaving = true;
+    try {
+      await api(`/api/rooms/${code}/leave`, { token });
+    } catch (error) {
+      leaving = false;
+      if (!screenLobby.hidden) {
+        const lead = document.querySelector("#lobby .lead");
+        if (lead) lead.textContent = error.message;
+      } else {
+        noticeLine.textContent = error.message;
+      }
+      return;
+    }
+    if (source) source.close();
+    source = null;
+    stopThrow();
+    hideSling();
+    forgetSeat(code);
+    token = "";
+    roomId = "";
+    you = -1;
+    seenStamp = -1;
+    game = null;
+    hand = null;
+    drag = null;
+    watch = null;
+    landed = null;
+    leaving = false;
+    document.querySelector("#code").value = code;
+    show("menu");
+  }
+
+  document.querySelector("#lobby-leave").addEventListener("click", leaveRoom);
+  document.querySelector("#table-leave").addEventListener("click", leaveRoom);
 
   passButton.addEventListener("click", () => {
     if (mode === "local") applyStep(game.phase === "order" ? Ludo.confirm(game) : Ludo.pass(game));

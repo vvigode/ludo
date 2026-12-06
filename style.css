@@ -99,6 +99,7 @@ html.resume #lobby[hidden] { display: grid; }
 }
 
 .lobby .lead { color: #4a3420; }
+.lobby-links { display: flex; justify-content: space-between; gap: 16px; }
 .lobby .eyebrow { color: #7a5a28; }
 
 .play {

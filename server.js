@@ -308,6 +308,15 @@ const server = http.createServer(async (req, res) => {
     const token = String(body.token || "");
     const seat = seatOf(room, token);
     if (seat < 0) return send(res, 403, { error: "Нет места за столом" });
+
+    if (action === "leave") {
+      room.seats[seat] = null;
+      room.game = null;
+      room.rest = null;
+      touch(room);
+      return send(res, 200, { ok: true });
+    }
+
     if (!room.game) return send(res, 409, { error: "Ждём четырёх игроков" });
 
     if (action === "restart") {
