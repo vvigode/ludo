@@ -44,6 +44,7 @@
   let token = "";
   let roomId = "";
   let you = 0;
+  let roster = [];
   let seenStamp = -1;
   let source = null;
   let busy = false;
@@ -1324,7 +1325,35 @@
       plate.className = `nameplate ${faceName} ${Ludo.COLORS[index].id}`;
       if (index === game.turn) plate.classList.add("active");
       mountHero(plate, hero);
+      markPresence(plate, mode === "online" ? presenceKind(roster[index]) : "");
     });
+  }
+
+  function presenceKind(seat) {
+    if (!seat || !seat.filled) return "";
+    if (seat.presence === "online" || seat.presence === "away") return seat.presence;
+    return "offline";
+  }
+
+  function presenceWord(kind) {
+    if (kind === "online") return "в сети";
+    if (kind === "away") return "отошёл";
+    return "не в сети";
+  }
+
+  function markPresence(plate, kind) {
+    let note = plate.querySelector(".presence");
+    if (!kind) {
+      if (note) note.remove();
+      return;
+    }
+    if (!note) {
+      note = document.createElement("small");
+      note.className = "presence";
+      plate.append(note);
+    }
+    note.className = `presence ${kind}`;
+    note.textContent = presenceWord(kind);
   }
 
   function renderTable() {
@@ -1390,6 +1419,13 @@
       mark.className = "swatch";
       name.append(mark, document.createTextNode(` ${seat.filled ? seat.name : "Ждём"}`));
       item.append(name);
+      const kind = presenceKind(seat);
+      if (kind) {
+        const state = document.createElement("span");
+        state.className = `presence ${kind}`;
+        state.textContent = presenceWord(kind);
+        item.append(state);
+      }
       list.append(item);
     });
   }
@@ -1405,6 +1441,7 @@
       token = data.token;
       rememberSeat(roomId, token);
     }
+    if (Array.isArray(data.seats)) roster = data.seats;
     if (!data.game) {
       watch = null;
       show("lobby");
@@ -1437,10 +1474,28 @@
     return data;
   }
 
+  function reportPresence() {
+    if (mode !== "online" || leaving || !roomId || !token) return;
+    fetch(`/api/rooms/${roomId}/presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, away: document.hidden }),
+    }).catch(() => {});
+  }
+
   function openStream() {
     if (source) source.close();
     source = new EventSource(`/api/rooms/${roomId}/stream?token=${encodeURIComponent(token)}`);
     source.onmessage = (event) => applyOnline(JSON.parse(event.data));
+    source.onopen = () => reportPresence();
+    source.addEventListener("presence", (event) => {
+      let data = null;
+      try { data = JSON.parse(event.data); } catch (error) { return; }
+      if (!data || !Array.isArray(data.seats)) return;
+      roster = data.seats;
+      if (!screenLobby.hidden) renderLobby({ roomId, seats: roster });
+      if (!screenTable.hidden && game) renderSeats();
+    });
     source.addEventListener("live", (event) => {
       let data = null;
       try { data = JSON.parse(event.data); } catch (error) { return; }
@@ -1644,7 +1699,11 @@
   fitViewport();
   window.addEventListener("resize", fitViewport);
   if (window.visualViewport) window.visualViewport.addEventListener("resize", fitViewport);
-  document.addEventListener("visibilitychange", pauseApp);
+  document.addEventListener("visibilitychange", () => {
+    pauseApp();
+    reportPresence();
+  });
+  window.addEventListener("pagehide", reportPresence);
   window.addEventListener("load", fitViewport);
   const fromUrl = (new URLSearchParams(location.search).get("room") || "").toUpperCase();
   const preset = /^[A-HJ-NP-Z2-9]{4}$/.test(fromUrl) ? fromUrl : savedRoom();

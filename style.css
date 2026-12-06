@@ -507,6 +507,11 @@ button {
 }
 
 .seat b { font-weight: 700; color: var(--gold); }
+.presence { flex: none; font-size: 11px; letter-spacing: 0.04em; color: #a89880; }
+.presence.online { color: #9dcc8a; }
+.presence.away { color: #e0c56a; }
+.presence.offline { color: #a89880; }
+.nameplate .presence { letter-spacing: 0.08em; text-transform: none; }
 .seat.active { box-shadow: var(--frame), 0 0 14px rgba(255, 209, 0, 0.35); }
 .seat small {
   color: var(--gold);

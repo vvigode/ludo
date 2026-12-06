@@ -71,6 +71,7 @@ function view(room, token) {
       color: Ludo.COLORS[index].id,
       name: seat ? seat.name : Ludo.COLORS[index].name,
       filled: Boolean(seat),
+      presence: seat && seat.presence === "away" ? "away" : seat && seat.presence === "online" ? "online" : "offline",
     })),
     game: room.game,
     rest: room.rest || null,
@@ -91,6 +92,30 @@ function touch(room) {
     if (!packet.has(client.token)) packet.set(client.token, JSON.stringify(view(room, client.token)));
     client.res.write(`data: ${packet.get(client.token)}\n\n`);
   }
+}
+
+function signal(room) {
+  const seats = room.seats.map((seat, index) => ({
+    color: Ludo.COLORS[index].id,
+    name: seat ? seat.name : Ludo.COLORS[index].name,
+    filled: Boolean(seat),
+    presence: seat && seat.presence === "away" ? "away" : seat && seat.presence === "online" ? "online" : "offline",
+  }));
+  const body = `event: presence\ndata: ${JSON.stringify({ seats })}\n\n`;
+  for (const client of room.streams) client.res.write(body);
+}
+
+function links(room, token) {
+  let count = 0;
+  for (const client of room.streams) if (client.token === token) count += 1;
+  return count;
+}
+
+function mark(room, index, presence) {
+  const seat = room.seats[index];
+  if (!seat || seat.presence === presence) return false;
+  room.seats[index] = { token: seat.token, name: seat.name, presence };
+  return true;
 }
 
 function startIfReady(room) {
@@ -243,7 +268,7 @@ const server = http.createServer(async (req, res) => {
       const token = crypto.randomBytes(24).toString("hex");
       const room = {
         id: freshCode(),
-        seats: [{ token, name: clean(body.name, Ludo.COLORS[0].name) }, null, null, null],
+        seats: [{ token, name: clean(body.name, Ludo.COLORS[0].name), presence: "offline" }, null, null, null],
         game: null,
         streams: new Set(),
         stamp: 0,
@@ -276,14 +301,19 @@ const server = http.createServer(async (req, res) => {
       });
       res.write("\n");
       const client = { token, res };
+      const index = seatOf(room, token);
+      mark(room, index, "online");
       room.streams.add(client);
       res.write(`data: ${JSON.stringify(view(room, token))}\n\n`);
+      signal(room);
       if (room.live) res.write(`event: live\ndata: ${JSON.stringify({ seat: room.liveSeat, live: room.live })}\n\n`);
       const beat = setInterval(() => res.write(": ping\n\n"), 20000);
       beat.unref();
       req.on("close", () => {
         clearInterval(beat);
         room.streams.delete(client);
+        if (seatOf(room, token) < 0 || links(room, token) > 0) return;
+        if (mark(room, seatOf(room, token), "offline")) signal(room);
       });
       return;
     }
@@ -298,7 +328,7 @@ const server = http.createServer(async (req, res) => {
         seat = room.seats.findIndex((item) => !item);
         if (seat < 0) return send(res, 403, { error: "Стол уже полный" });
         token = crypto.randomBytes(24).toString("hex");
-        room.seats[seat] = { token, name: clean(body.name, Ludo.COLORS[seat].name) };
+        room.seats[seat] = { token, name: clean(body.name, Ludo.COLORS[seat].name), presence: "offline" };
         startIfReady(room);
         touch(room);
       }
@@ -308,6 +338,11 @@ const server = http.createServer(async (req, res) => {
     const token = String(body.token || "");
     const seat = seatOf(room, token);
     if (seat < 0) return send(res, 403, { error: "Нет места за столом" });
+
+    if (action === "presence") {
+      if (links(room, token) > 0 && mark(room, seat, body.away ? "away" : "online")) signal(room);
+      return send(res, 200, { ok: true });
+    }
 
     if (action === "leave") {
       room.seats[seat] = null;

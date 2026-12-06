@@ -97,6 +97,10 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
     throw new Error("no event");
   };
   await wait((item) => item.type === "message" && item.data.game);
+  const away = await post(port, `/api/rooms/${room}/presence`, { token: second, away: true });
+  assert.equal(away.status, 200);
+  const marked = await wait((item) => item.type === "presence" && item.data.seats && item.data.seats[1].presence === "away");
+  assert.equal(marked.data.seats[1].presence, "away");
   const die = { x: 40, y: 50, rx: 10, ry: 20, rz: 0, hop: 0, vx: 0, vy: 0, wx: 0, wy: 0 };
   const stranger = await post(port, `/api/rooms/${room}/live`, {
     token: second,
