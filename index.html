@@ -58,10 +58,12 @@
     <p class="lead">Нужны четыре игрока. Каждый открывает ссылку у себя.</p>
     <ol id="lobby-seats" class="seats"></ol>
     <div id="countdown" class="countdown" hidden><b id="countdown-num">5</b></div>
-    <button type="button" id="copy" class="primary">Скопировать ссылку</button>
-    <input id="room-link" readonly aria-label="Ссылка комнаты">
+    <div class="invite">
+      <input id="room-link" readonly aria-label="Ссылка комнаты">
+      <button type="button" id="copy" class="ghost">Скопировать</button>
+    </div>
     <div class="lobby-links">
-      <button type="button" id="lobby-ready" class="ghost" aria-pressed="false">Готов</button>
+      <button type="button" id="lobby-ready" class="primary" aria-pressed="false">Готов</button>
       <button type="button" id="lobby-hold" class="ghost">Подождать</button>
       <button type="button" id="lobby-menu" class="ghost">В меню</button>
       <button type="button" id="lobby-leave" class="ghost">Покинуть</button>

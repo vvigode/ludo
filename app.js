@@ -1453,7 +1453,7 @@
     list.replaceChildren();
     data.seats.forEach((seat) => {
       const item = document.createElement("li");
-      item.className = `seat ${seat.color}${seat.ready ? " ready" : ""}`;
+      item.className = `seat ${seat.color}${seat.filled ? "" : " empty"}${seat.ready ? " ready" : ""}`;
       const name = document.createElement("b");
       const mark = document.createElement("i");
       mark.className = "swatch";

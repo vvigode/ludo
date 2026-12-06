@@ -78,13 +78,14 @@ html.resume #lobby[hidden] { display: grid; }
 
 .lobby {
   position: relative;
-  width: min(520px, calc(100% - 28px));
+  width: min(560px, calc(100% - 28px));
   min-height: 0;
   margin: 28px auto;
-  padding: 18px 16px 16px;
+  padding: 28px 20px 18px;
   display: grid;
   align-content: start;
   justify-items: stretch;
+  gap: 16px;
   color: #3a2816;
   background:
     linear-gradient(rgba(120, 82, 40, 0.12), rgba(48, 28, 12, 0.18)),
@@ -92,17 +93,67 @@ html.resume #lobby[hidden] { display: grid; }
   box-shadow: var(--frame);
 }
 
+.lobby .eyebrow,
+.lobby h1,
+.lobby .lead {
+  margin: 0;
+  text-align: center;
+}
+
 .lobby h1 {
-  font-size: 56px;
-  letter-spacing: 0.18em;
+  font-size: 48px;
+  line-height: 1;
+  letter-spacing: 0.28em;
+  padding-left: 0.28em;
   color: #6a4816;
   text-shadow: none;
 }
 
-.lobby .lead { color: #4a3420; }
-.lobby-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
-.lobby-links .ghost { flex: 1 1 auto; padding: 8px 10px; font-size: 15px; }
-.lobby-links .ghost.on { color: #9dcc8a; }
+.lobby .lead {
+  color: #4a3420;
+  justify-self: center;
+  max-width: 26em;
+  line-height: 1.4;
+}
+
+.invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.invite input {
+  min-width: 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+
+.invite .ghost { white-space: nowrap; padding: 8px 14px; }
+
+.lobby-links {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.lobby-links .primary,
+.lobby-links .ghost {
+  width: 100%;
+  text-align: center;
+}
+
+#lobby-ready { grid-column: 1 / -1; }
+
+.lobby-links .primary.on {
+  color: #e9ffdf;
+  background: linear-gradient(#3d8a42, #1d4a22 48%, #102814);
+  box-shadow:
+    0 0 0 1px #0c0a08,
+    inset 0 0 0 1px #8ddea0,
+    0 0 16px rgba(110, 220, 90, 0.4);
+}
 .seat .text { padding: 0; font-size: 12px; }
 .lobby .eyebrow { color: #7a5a28; }
 
@@ -516,8 +567,9 @@ button {
 
 .lobby .seats {
   width: 100%;
-  grid-template-columns: repeat(4, 1fr);
-  margin: 8px 0 20px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
 }
 
 .seat {
@@ -537,11 +589,14 @@ button {
 .lobby .seat {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 18px 14px;
+  grid-template-rows: 20px 16px;
+  justify-items: center;
   align-items: center;
-  row-gap: 2px;
-  padding: 8px 10px;
+  row-gap: 4px;
+  padding: 14px 8px 12px;
+  text-align: center;
 }
+.lobby .seat.empty b { color: #b9a078; }
 .lobby .seat.ready {
   box-shadow:
     0 0 0 1px #0c0a08,
@@ -580,23 +635,28 @@ button {
   to { transform: scale(1); filter: none; }
 }
 .lobby .seat b {
-  grid-column: 1 / -1;
+  grid-column: 1;
   grid-row: 1;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
-  line-height: 18px;
+  font-size: 16px;
+  line-height: 20px;
+  text-align: center;
 }
 .lobby .seat .presence {
   grid-column: 1;
   grid-row: 2;
   min-width: 0;
+  min-height: 16px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 14px;
+  line-height: 16px;
+  text-align: center;
+  letter-spacing: 0.04em;
 }
 .presence { flex: none; font-size: 11px; letter-spacing: 0.04em; color: #a89880; }
 .presence.online { color: #9dcc8a; }
