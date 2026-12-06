@@ -533,6 +533,19 @@ button {
 }
 
 .seat b { font-weight: 700; color: var(--gold); }
+.lobby .seat { position: relative; padding-top: 18px; }
+.lobby .seat .ready-mark {
+  position: absolute;
+  top: 1px;
+  right: 8px;
+  width: 14px;
+  height: 14px;
+  line-height: 14px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: #9dcc8a;
+}
 .presence { flex: none; font-size: 11px; letter-spacing: 0.04em; color: #a89880; }
 .presence.online { color: #9dcc8a; }
 .presence.away { color: #e0c56a; }

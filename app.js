@@ -1448,8 +1448,15 @@
       const mark = document.createElement("i");
       mark.className = "swatch";
       const label = seat.filled ? seat.name : "Ждём";
-      name.append(mark, document.createTextNode(` ${label}${seat.ready ? ", готов" : ""}`));
+      name.append(mark, document.createTextNode(` ${label}`));
       item.append(name);
+      const tick = document.createElement("span");
+      tick.className = "ready-mark";
+      if (seat.ready) {
+        tick.textContent = "✓";
+        tick.setAttribute("aria-label", "готов");
+      } else tick.setAttribute("aria-hidden", "true");
+      item.append(tick);
       const kind = presenceKind(seat);
       if (kind) {
         const state = document.createElement("span");
