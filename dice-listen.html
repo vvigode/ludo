@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Прослушка кубиков</title>
+  <style>
+    body { margin: 0; background: #1a1612; color: #f3e6c8; font: 16px/1.4 Georgia, serif; }
+    main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { font-size: 22px; font-weight: normal; }
+    p { color: #d9c7a2; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+    button { background: #3a3126; color: #f3e6c8; border: 1px solid #8a7044; border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
+    #field { position: relative; height: 220px; margin-top: 12px; background: #242018; border-radius: 12px; overflow: hidden; }
+    .die { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; background: #f4efe4; border-radius: 3px; }
+    #note { min-height: 3em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Прослушка кубиков</h1>
+    <p>Каждая кнопка гоняет настоящую физику и тот же звук, что стол. После остановки должна наступить тишина.</p>
+    <div class="row">
+      <button type="button" data-run="slow">Медленное перекатывание</button>
+      <button type="button" data-run="fast">Быстрое перекатывание</button>
+      <button type="button" data-run="pair">Два кубика</button>
+      <button type="button" data-run="dice">Столкновение кубиков</button>
+      <button type="button" data-run="piece">Удар о фишку</button>
+      <button type="button" data-run="wall">Удар о бортик</button>
+      <button type="button" data-run="fade">Постепенная остановка</button>
+      <button type="button" data-run="quiet">Тишина</button>
+    </div>
+    <div id="field"></div>
+    <p id="note">Нажми сценарий.</p>
+  </main>
+  <script src="/dice.js"></script>
+  <script src="/dice-audio.js"></script>
+  <script>
+    const field = document.getElementById("field");
+    const note = document.getElementById("note");
+    let audio = null;
+    let frame = 0;
+    const runs = {
+      slow: () => [die(18, 50, 11, 0)],
+      fast: () => [die(16, 50, 58, 0)],
+      pair: () => Dice.launch([die(46, 62, 0, 0), die(54, 62, 0, 0)], { x: 40, y: 70 }, { x: 62, y: 42 }),
+      dice: () => [die(40, 50, 42, 0), die(58, 50, -36, 0)],
+      piece: () => [die(30, 50, 38, 0)],
+      wall: () => [die(78, 50, 30, 0)],
+      fade: () => [die(22, 48, 18, 4)],
+    };
+    function die(x, y, vx, vy) {
+      return { x, y, vx, vy, rx: 20, ry: 16, rz: 0, wx: vy * -40, wy: vx * -30, wz: 40, hop: 0, phase: 0, value: 0, gone: false };
+    }
+    function pieces(name) {
+      return name === "piece" ? [{ x: 48, y: 50 }] : [];
+    }
+    function paint(dice) {
+      field.replaceChildren();
+      dice.forEach((item) => {
+        if (item.gone) return;
+        const node = document.createElement("div");
+        node.className = "die";
+        node.style.left = `${item.x}%`;
+        node.style.top = `${item.y}%`;
+        field.appendChild(node);
+      });
+    }
+    function arm() {
+      audio = audio || new AudioContext();
+      DiceAudio.prime(audio);
+      return audio.resume();
+    }
+    function run(name) {
+      cancelAnimationFrame(frame);
+      DiceAudio.hush();
+      if (name === "quiet") {
+        paint([]);
+        note.textContent = "Тишина. Если что-то ещё звучит, это ошибка.";
+        return;
+      }
+      let dice = runs[name]();
+      const body = pieces(name);
+      let time = 0;
+      note.textContent = "Идёт движение.";
+      const step = () => {
+        const result = Dice.step(dice, body, 1 / 60);
+        dice = result.dice;
+        DiceAudio.hear(result);
+        paint(dice);
+        time += 1 / 60;
+        if (result.moving && time < 8) {
+          frame = requestAnimationFrame(step);
+          return;
+        }
+        note.textContent = "Движение кончилось. Дальше должна быть полная тишина.";
+      };
+      frame = requestAnimationFrame(step);
+    }
+    document.querySelectorAll("[data-run]").forEach((button) => {
+      button.addEventListener("click", () => {
+        arm().then(() => run(button.dataset.run));
+      });
+    });
+  </script>
+</body>
+</html>

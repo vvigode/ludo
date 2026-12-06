@@ -1,0 +1,50 @@
+Каждый файл ниже - один короткий контакт из отдельной записи, а не нарезка одного броска.
+
+roll-1.wav .. roll-8.wav
+Лёгкие касания грани о стол.
+Источник: dice-15, dice-16, dice-18, dice-1, dice-13, dice-6, dice-17, dice-12
+из набора "2 dice roll (29 throws)", автор RPG.
+https://opengameart.org/content/2-dice-roll-29-throws
+Лицензия: CC0 1.0
+
+table-1.wav .. table-3.wav
+Более плотный удар кубика о стол.
+Источник: dice-7, dice-10, dice-9. Тот же набор, CC0 1.0.
+
+dice-1.wav .. dice-4.wav
+Короткий удар двух твёрдых кубиков. В записи это столкновение кубиков внутри броска.
+Источник: dice-8, dice-2, dice-5, dice-21. Тот же набор, CC0 1.0.
+
+wall-1.wav .. wall-4.wav
+Удар о деревянную кромку, с более длинным хвостом.
+Источник: dice-3, dice-11, dice-20, dice-28. Тот же набор, CC0 1.0.
+
+piece-1.wav .. piece-3.wav
+Более яркий короткий удар. Отдельной записи латунной фишки в открытом наборе нет, поэтому здесь самые яркие контакты того же набора.
+Источник: dice-24, dice-25, dice-29. Тот же набор, CC0 1.0.
+
+stop-1.wav .. stop-4.wav
+Последнее укладывание кубика в конце броска.
+Источник: dice-4, dice-14, dice-19, dice-27. Тот же набор, CC0 1.0.
+
+Записи скольжения по дереву в этих наборах нет. Слой шипения не используется.
+
+place-1.wav
+Короткий стук деревянной фигуры о доску.
+Источник: "Board Game Wood Piece Placement", Jeff Final Boss, запись для Chess Puzzle Blitz.
+https://licensing.routenote.com/sound-effect/board-game-wood-piece-placement
+Лицензия: CC0.
+
+place-2.wav .. place-6.wav
+Один удар из покачивания настольной фишки на деревянном столе. Из каждого дубля взят один контакт.
+Источник: "Boardgame piece wobbles", Aidan_Walker.
+https://opengameart.org/content/boardgame-piece-wobbles
+Лицензия: CC0 1.0
+
+deny-1.wav .. deny-3.wav
+Более тихий короткий стук из тех же дублей покачивания. Это отказ, не постановка фишки.
+Тот же набор Aidan_Walker, CC0 1.0.
+
+Старые dice-roll.mp3 и dice-hit.mp3 оставлены в корне и в игре больше не играют.
+Они из "Wooden dice on wodden table roll", автор Wuzzy, CC0 1.0.
+https://opengameart.org/content/wooden-dice-on-wodden-table-roll

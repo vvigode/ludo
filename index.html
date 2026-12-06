@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Лудо</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Philosopher:wght@400;700&display=swap">
+  <link rel="stylesheet" href="/style.css">
+  <script async src="https://st.max.ru/js/max-web-app.js"></script>
+</head>
+<body>
+  <section id="menu" class="screen menu">
+    <header class="menu-title">
+      <p class="eyebrow">Мини-приложение MAX</p>
+      <h1>Лудо</h1>
+      <p class="lead">Квадратное кольцо на 80 клеток, два кубика, бур в центре.</p>
+      <button type="button" id="menu-rules" class="text">Правила</button>
+      <p id="menu-error" class="error" role="status"></p>
+    </header>
+    <div class="menu-panels">
+      <form id="local-form" class="card">
+        <h2>За одним экраном</h2>
+        <div class="names">
+          <input name="p0" maxlength="16" value="Орки" aria-label="Имя орков">
+          <input name="p1" maxlength="16" value="Нежить" aria-label="Имя нежити">
+          <input name="p2" maxlength="16" value="Люди" aria-label="Имя людей">
+          <input name="p3" maxlength="16" value="Ночные эльфы" aria-label="Имя ночных эльфов">
+        </div>
+        <button type="submit" class="primary">Играть здесь</button>
+      </form>
+      <form id="online-form" class="card">
+        <h2>Четыре телефона</h2>
+        <input id="my-name" maxlength="16" placeholder="Ваше имя" aria-label="Ваше имя">
+        <button type="submit" class="primary">Создать комнату</button>
+        <div class="join">
+          <input id="code" maxlength="4" placeholder="Код" aria-label="Код комнаты" autocapitalize="characters">
+          <button type="button" id="join" class="ghost">Войти</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <section id="lobby" class="screen lobby" hidden>
+    <p class="eyebrow">Комната</p>
+    <h1 id="room-code">----</h1>
+    <p class="lead">Нужны четыре игрока. Каждый открывает ссылку у себя.</p>
+    <ol id="lobby-seats" class="seats"></ol>
+    <button type="button" id="copy" class="primary">Скопировать ссылку</button>
+    <input id="room-link" readonly aria-label="Ссылка комнаты">
+    <button type="button" id="lobby-menu" class="text">В меню</button>
+  </section>
+
+  <section id="table" class="screen play" hidden>
+    <div class="felt">
+      <div class="nameplate north"></div>
+      <div class="nameplate west"></div>
+      <div class="board-wrap" id="board-wrap">
+        <div class="board" id="board">
+          <div id="grid" class="grid"></div>
+          <div id="dice" class="dice" hidden></div>
+        </div>
+      </div>
+      <div class="nameplate east"></div>
+      <div class="nameplate south"></div>
+    </div>
+    <footer class="dock">
+      <div class="dock-copy">
+        <p class="eyebrow" id="table-kicker">Лудо</p>
+        <h1 id="status">Жеребьёвка</h1>
+        <p id="log" class="log"></p>
+        <p id="notice" class="error" role="status"></p>
+      </div>
+      <div class="dock-actions">
+        <div id="roll" class="roll"></div>
+        <button type="button" id="extra" class="primary" hidden>Ещё бросок</button>
+        <button type="button" id="pass" class="ghost" hidden>Передать ход</button>
+        <button type="button" id="table-rules" class="ghost">Правила</button>
+        <button type="button" id="table-menu" class="ghost">В меню</button>
+      </div>
+    </footer>
+  </section>
+
+  <dialog id="rules">
+    <h2>Как играть</h2>
+    <ol>
+      <li>Сначала жеребьёвка: каждый бросает один кубик. Число остаётся на экране, ход переходит по кнопке Дальше. Большее число ходит первым. Ничья перебрасывается.</li>
+      <li>Дальше бросают два кубика. Фишку берут и перетаскивают на любую клетку, в том числе занятую, или за поле. Кубики место не задают.</li>
+      <li>Дорожка - кольцо из 80 клеток, по 20 на сторону. На одной клетке может стоять сколько угодно фишек.</li>
+      <li>Дубль даёт ещё бросок. Без дубля ход можно передать сразу, даже если кубики не сняты.</li>
+      <li>Кубики берут рукой и кидают рогаткой: чем сильнее натяжение, тем сильнее бросок. Слишком сильный бросок может выкинуть кубик за край, тогда ход переходит дальше. Если кубик в конце встал на фишку, бросок перекидывают. Кубики отскакивают от фишек и друг от друга.</li>
+    </ol>
+    <button type="button" id="close-rules" class="primary">Понятно</button>
+  </dialog>
+  <script src="/game.js"></script>
+  <script src="/dice.js"></script>
+  <script src="/dice-audio.js"></script>
+  <script src="/heroes.js"></script>
+  <script>
+    window.addEventListener("error", (event) => {
+      const box = document.querySelector("#menu-error");
+      if (box) box.textContent = event.message;
+    });
+  </script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1393 @@
+(() => {
+  const PIPS = {
+    1: [4],
+    2: [0, 8],
+    3: [0, 4, 8],
+    4: [0, 2, 6, 8],
+    5: [0, 2, 4, 6, 8],
+    6: [0, 3, 6, 2, 5, 8],
+  };
+
+  const screenMenu = document.querySelector("#menu");
+  const screenLobby = document.querySelector("#lobby");
+  const screenTable = document.querySelector("#table");
+  const boardGrid = document.querySelector("#grid");
+  const boardEl = document.querySelector("#board");
+  const boardWrap = document.querySelector("#board-wrap");
+  const felt = document.querySelector(".felt");
+  const embers = document.createElement("canvas");
+  embers.className = "embers";
+  embers.setAttribute("aria-hidden", "true");
+  felt.prepend(embers);
+  let sparks = null;
+  const diceBox = document.querySelector("#dice");
+  const statusLine = document.querySelector("#status");
+  const faces = ["south", "west", "north", "east"];
+  const CREST = {
+    orc: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 18c1-7 3-10 5-10s4 3 5 10c-2-2-3-3-5-3s-3 1-5 3z"/><path fill="currentColor" d="M5 8l3 5-2 1-2-5zm14 0-3 5 2 1 2-5z"/></svg>',
+    undead: '<svg viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M12 5a6 6 0 1 0 .01 12.01A6 6 0 0 0 12 5zm-2.2 4.2a1.15 1.15 0 1 0 .01 0zm4.4 0a1.15 1.15 0 1 0 .01 0zM9 14h6v1.2H9z"/></svg>',
+    human: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3 19 6v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg>',
+    elf: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15 4a8 8 0 1 0 5.2 12.2A6.5 6.5 0 1 1 15 4z"/></svg>',
+  };
+  let audioOn = true;
+  try { audioOn = localStorage.getItem("ludo-sound") !== "0"; } catch (error) { audioOn = true; }
+  let audioCtx = null;
+  const logLine = document.querySelector("#log");
+  const noticeLine = document.querySelector("#notice");
+  const passButton = document.querySelector("#pass");
+  const extraButton = document.querySelector("#extra");
+  const rulesBox = document.querySelector("#rules");
+
+  let mode = "local";
+  let game = null;
+  let token = "";
+  let roomId = "";
+  let you = 0;
+  let seenStamp = -1;
+  let source = null;
+  let busy = false;
+  let picked = "";
+  let aimed = false;
+  let hand = null;
+  let landed = null;
+  let swallow = false;
+  let drag = null;
+  let flyFrame = 0;
+  const sling = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  sling.setAttribute("class", "sling");
+  sling.setAttribute("viewBox", "0 0 100 100");
+  sling.setAttribute("aria-hidden", "true");
+  const slingArrow = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  slingArrow.setAttribute("d", "M0-1.7H11V-3.6L19 0 11 3.6V1.7H0Z");
+  sling.append(slingArrow);
+  sling.style.display = "none";
+
+  function show(name) {
+    screenMenu.hidden = name !== "menu";
+    screenLobby.hidden = name !== "lobby";
+    screenTable.hidden = name !== "table";
+    syncChrome(name);
+  }
+
+  function bridge() {
+    return window.WebApp || null;
+  }
+
+  function haptic(style) {
+    const app = bridge();
+    if (!app || !app.HapticFeedback) return;
+    if (app.platform !== "ios" && app.platform !== "android") return;
+    const allowed = ["soft", "light", "medium", "heavy", "rigid"];
+    app.HapticFeedback.impactOccurred(allowed.includes(style) ? style : "light");
+  }
+
+  function onBack() {
+    if (source) source.close();
+    show("menu");
+  }
+
+  function syncChrome(screen) {
+    const app = bridge();
+    if (!app) return;
+    if (app.BackButton) {
+      if (!onBack.bound) {
+        app.BackButton.onClick(onBack);
+        onBack.bound = true;
+      }
+      if (screen === "menu") app.BackButton.hide();
+      else app.BackButton.show();
+    }
+    if (screen === "table" && app.enableClosingConfirmation) app.enableClosingConfirmation();
+    else if (app.disableClosingConfirmation) app.disableClosingConfirmation();
+  }
+
+  function applyBox(width, height) {
+    const w = Number(width);
+    const h = Number(height);
+    if (!(w > 0) || !(h > 0)) return;
+    document.documentElement.style.setProperty("--app-w", `${w}px`);
+    document.documentElement.style.setProperty("--app-h", `${h}px`);
+  }
+
+  function fitViewport() {
+    const view = window.visualViewport;
+    applyBox(view ? view.width : window.innerWidth, view ? view.height : window.innerHeight);
+    drawCosmos();
+    const app = bridge();
+    if (!app || !app.getViewportSize) return;
+    app.getViewportSize().then((size) => {
+      applyBox(size && size.width, size && size.height);
+      drawCosmos();
+    }).catch(() => {});
+  }
+
+  function pauseApp() {
+    document.documentElement.classList.toggle("app-hidden", document.hidden);
+    document.querySelectorAll(".hero-gif").forEach((img) => {
+      const next = document.hidden || portraitStill ? img.dataset.poster : img.dataset.play;
+      if (next && img.getAttribute("src") !== next) img.src = next;
+    });
+    if (document.hidden) {
+      if (portraitLoop) cancelAnimationFrame(portraitLoop);
+      portraitLoop = 0;
+      if (flyFrame) cancelAnimationFrame(flyFrame);
+      flyFrame = 0;
+      if (globalThis.DiceAudio) DiceAudio.hush();
+      if (audioCtx && audioCtx.suspend) audioCtx.suspend();
+      return;
+    }
+    if (hand && hand.phase === "fly" && !flyFrame) {
+      hand.last = performance.now();
+      flyFrame = requestAnimationFrame(tickThrow);
+    }
+    if (!portraitStill) portraitLoop = requestAnimationFrame(tickPortraits);
+  }
+
+  function maxName() {
+    const user = window.WebApp && window.WebApp.initDataUnsafe && window.WebApp.initDataUnsafe.user;
+    return String((user && (user.first_name || user.username)) || "").slice(0, 16);
+  }
+
+  function buzz(kind) {
+    haptic(kind);
+  }
+
+  function crest(id) {
+    const mark = document.createElement("span");
+    mark.className = "crest";
+    mark.innerHTML = CREST[id] || "";
+    return mark;
+  }
+
+  const tableBank = { place: [], deny: [] };
+  let tablePrimed = false;
+  let lastTable = null;
+
+  function primeTableSound() {
+    const ctx = openAudio();
+    if (!ctx || tablePrimed) return;
+    tablePrimed = true;
+    const files = {
+      place: [1, 2, 3, 4, 5, 6].map((n) => `/audio/place-${n}.wav`),
+      deny: [1, 2, 3].map((n) => `/audio/deny-${n}.wav`),
+    };
+    Object.keys(files).forEach((kind) => {
+      files[kind].forEach((url, index) => {
+        fetch(url).then((response) => {
+          if (!response.ok) throw new Error(url);
+          return response.arrayBuffer();
+        }).then((bytes) => ctx.decodeAudioData(bytes)).then((buffer) => {
+          tableBank[kind][index] = buffer;
+        }).catch(() => {});
+      });
+    });
+  }
+
+  function tableSound(kind) {
+    primeTableSound();
+    const ctx = openAudio();
+    if (!ctx) return;
+    const pool = (tableBank[kind] || []).filter(Boolean);
+    if (!pool.length) return;
+    const bag = pool.filter((buffer) => buffer !== lastTable);
+    const buffer = (bag.length ? bag : pool)[Math.floor(Math.random() * (bag.length || pool.length))];
+    lastTable = buffer;
+    try {
+      const src = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      const when = ctx.currentTime + Math.random() * 0.008;
+      const rate = 0.98 + Math.random() * 0.04;
+      const loud = kind === "deny" ? 0.5 : 0.42;
+      const dur = buffer.duration / rate;
+      src.buffer = buffer;
+      src.playbackRate.value = rate;
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.exponentialRampToValueAtTime(loud, when + 0.004);
+      const release = when + Math.max(0.02, dur - 0.016);
+      if (release > when + 0.008) gain.gain.setValueAtTime(loud, release);
+      gain.gain.exponentialRampToValueAtTime(0.0001, when + dur + 0.01);
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(when);
+      src.stop(when + dur + 0.02);
+    } catch (error) {}
+  }
+
+  function pieceShifted(prev, next) {
+    if (!prev || !next || !prev.pieces || !next.pieces) return false;
+    const before = {};
+    prev.pieces.forEach((piece) => { before[piece.id] = piece.cell; });
+    return next.pieces.some((piece) => Object.prototype.hasOwnProperty.call(before, piece.id) && before[piece.id] !== piece.cell);
+  }
+
+  function openAudio() {
+    if (!audioOn) return null;
+    try {
+      audioCtx = audioCtx || new AudioContext();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      return audioCtx;
+    } catch (error) {
+      audioOn = false;
+      return null;
+    }
+  }
+
+  function primeDiceSound() {
+    const ctx = openAudio();
+    if (ctx && globalThis.DiceAudio) DiceAudio.prime(ctx);
+    primeTableSound();
+  }
+
+  function hearRoll(result) {
+    primeDiceSound();
+    if (globalThis.DiceAudio) DiceAudio.hear(result);
+  }
+  function viewer() {
+    return mode === "online" && you >= 0 ? you : 0;
+  }
+
+  function myTurn() {
+    if (!game) return false;
+    if (mode === "local") return true;
+    return you === game.turn;
+  }
+
+  function percent(x, y) {
+    return {
+      left: ((x + Ludo.ORIGIN) / Ludo.SPAN) * 100,
+      top: ((y + Ludo.ORIGIN) / Ludo.SPAN) * 100,
+    };
+  }
+
+  function pin(el, x, y, w, h, center) {
+    const at = percent(x, y);
+    el.style.left = `${at.left}%`;
+    el.style.top = `${at.top}%`;
+    el.style.width = `${(w / Ludo.SPAN) * 100}%`;
+    el.style.height = `${(h / Ludo.SPAN) * 100}%`;
+    if (center) el.style.transform = "translate(-50%, -50%)";
+  }
+
+  function placeMark(button, text, face, side) {
+    const mark = document.createElement("span");
+    mark.className = "mark";
+    mark.textContent = text;
+    const turn = (face % 2 === 0 ? 0 : 90) + (side === 2 || side === 3 ? 180 : 0);
+    mark.style.transform = `translate(-50%, -50%) rotate(${turn}deg)`;
+    button.append(mark);
+  }
+
+  function turned(button, text, side, seat) {
+    placeMark(button, text, (side - seat + 4) % 4, side);
+  }
+
+  function addPips(button, count) {
+    const box = document.createElement("span");
+    box.className = "pips";
+    PIPS[count > 0 ? count : 1].forEach((pip) => {
+      const mark = document.createElement("i");
+      mark.style.gridColumn = `${(pip % 3) + 1}`;
+      mark.style.gridRow = `${Math.floor(pip / 3) + 1}`;
+      box.append(mark);
+    });
+    button.append(box);
+  }
+
+  function drawPlate() {
+    const plate = document.createElement("div");
+    plate.className = "plate";
+    pin(plate, -2.6, -2.6, 25.2, 25.2, false);
+    boardGrid.append(plate);
+  }
+
+  function drawInk(seat) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "ink");
+    svg.setAttribute("viewBox", `0 0 ${Ludo.SPAN} ${Ludo.SPAN}`);
+    const flight = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+    flight.setAttribute("class", "flight-line");
+    flight.setAttribute("fill", "none");
+    flight.setAttribute("stroke", "#c6a15a");
+    flight.setAttribute("stroke-width", "0.07");
+    flight.setAttribute("stroke-dasharray", "0.16 0.22");
+    flight.setAttribute("points", Ludo.flight(seat).map((at) => `${at.x + Ludo.ORIGIN},${at.y + Ludo.ORIGIN}`).join(" "));
+    svg.append(flight);
+    const ornament = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    ornament.setAttribute("fill", "none");
+    ornament.setAttribute("stroke", "#c6a15a");
+    ornament.setAttribute("stroke-width", "0.09");
+    ornament.setAttribute("stroke-linejoin", "miter");
+    const edge = Ludo.SPAN;
+    const mid = edge / 2;
+    [[1.2, 2.15], [1.75, 1.2]].forEach(([inset, arm]) => {
+      [[1, 1], [-1, 1], [1, -1], [-1, -1]].forEach(([hx, vy]) => {
+        const x = hx > 0 ? inset : edge - inset;
+        const y = vy > 0 ? inset : edge - inset;
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M ${x} ${y + vy * arm} V ${y} H ${x + hx * arm}`);
+        ornament.append(path);
+      });
+    });
+    const margin = 1.875;
+    [[mid, margin], [mid, edge - margin], [margin, mid], [edge - margin, mid]].forEach(([x, y]) => {
+      const gem = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      gem.setAttribute("points", `${x},${y - 0.26} ${x + 0.26},${y} ${x},${y + 0.26} ${x - 0.26},${y}`);
+      gem.setAttribute("fill", "#c6a15a");
+      gem.setAttribute("stroke", "none");
+      ornament.append(gem);
+    });
+    [0.5, 0.22].forEach((pad) => {
+      const box = [7 - pad, 8.2 - pad, 13 + pad, 12.2 + pad];
+      const ring = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      ring.setAttribute("points", [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]].map(([x, y]) => {
+        const at = Ludo.view(x, y, seat);
+        return `${at.x + Ludo.ORIGIN},${at.y + Ludo.ORIGIN}`;
+      }).join(" "));
+      ring.setAttribute("stroke-width", "0.06");
+      ornament.append(ring);
+    });
+    svg.append(ornament);
+    Ludo.arrows(seat).forEach((line) => {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "#a6843a");
+      path.setAttribute("stroke-width", "0.05");
+      path.setAttribute("stroke-linejoin", "round");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("points", line.map((at) => `${at.x + Ludo.ORIGIN},${at.y + Ludo.ORIGIN}`).join(" "));
+      svg.append(path);
+    });
+    boardGrid.append(svg);
+  }
+
+  function drawBur(seat) {
+    const a = Ludo.view(7, 8.2, seat);
+    const b = Ludo.view(13, 12.2, seat);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "cell bur";
+    placeMark(button, "Бур", 0);
+    button.title = "Бур";
+    button.dataset.cell = "bur";
+    const left = Math.min(a.x, b.x);
+    const top = Math.min(a.y, b.y);
+    pin(button, left, top, Math.abs(b.x - a.x), Math.abs(b.y - a.y), false);
+    button.addEventListener("click", () => actMove("bur"));
+    boardGrid.append(button);
+  }
+
+  function drawBoard(seat) {
+    boardGrid.replaceChildren();
+    drawPlate();
+    Ludo.zones(seat).forEach((zone) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `zone s${zone.owner}`;
+      button.dataset.face = String((zone.owner - seat + 4) % 4);
+      if (zone.id == null) {
+        button.classList.add("yard");
+        button.dataset.off = "1";
+      } else if (zone.id.startsWith("start-")) {
+        placeMark(button, "старт", Number(button.dataset.face), zone.owner);
+        button.dataset.cell = zone.id;
+      } else if (zone.id.startsWith("prison-")) {
+        placeMark(button, "тюрьма", Number(button.dataset.face), zone.owner);
+        button.dataset.cell = zone.id;
+      } else {
+        button.classList.add("arrow");
+        button.dataset.cell = zone.id;
+      }
+      button.title = Ludo.placeName(zone.id);
+      pin(button, zone.left, zone.top, zone.right - zone.left, zone.bottom - zone.top, false);
+      button.addEventListener("click", () => actMove(button.dataset.off === "1" ? null : button.dataset.cell));
+      boardGrid.append(button);
+    });
+    Ludo.Board.cells.forEach((cell) => {
+      if (cell.kind === "BUR") return;
+      const at = Ludo.Board.view(cell.x, cell.y, seat);
+      const button = document.createElement("button");
+      button.type = "button";
+      const side = cell.side >= 0 ? ` s${cell.side}` : "";
+      button.className = `cell ${cell.kind.toLowerCase()}${side}`;
+      if (cell.kind === "TRACK" && cell.number === 10) button.classList.add("flight");
+      if (Ludo.hutClosed(game.pieces, cell.id)) button.classList.add("shut");
+      if (cell.kind === "TRACK" || cell.kind === "HOME") turned(button, String(cell.number), cell.side, seat);
+      else if (cell.kind === "ROCKET" || cell.kind === "GOVNO" || cell.kind === "OCHKO") {
+        addPips(button, cell.pips);
+        if (cell.side === 2 || cell.side === 3) button.querySelector(".pips").style.transform = "rotate(180deg)";
+      }
+      button.title = Ludo.Board.label(cell) + (button.classList.contains("shut") ? ". Домик закрыт" : "");
+      button.dataset.cell = cell.id;
+      pin(button, at.x, at.y, 0.9, 0.9, true);
+      button.addEventListener("click", () => actMove(cell.id));
+      boardGrid.append(button);
+    });
+    drawInk(seat);
+    drawBur(seat);
+  }
+
+  function drawPieces(seat) {
+    Ludo.layout(game.pieces, seat).forEach((mark) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `piece ${Ludo.COLORS[mark.piece.seat].id}`;
+      if (mark.piece.seat === game.turn) button.classList.add("turn");
+      if (mark.piece.id === picked) button.classList.add("picked");
+      button.dataset.piece = mark.piece.id;
+      button.title = `${game.names[mark.piece.seat]}, фишка ${Number(mark.piece.id.slice(2)) + 1}`;
+      button.setAttribute("aria-pressed", mark.piece.id === picked ? "true" : "false");
+      button.append(crest(Ludo.COLORS[mark.piece.seat].id));
+      pin(button, mark.at.x, mark.at.y, 0.76, 0.76, true);
+      boardGrid.append(button);
+    });
+  }
+
+  const LAND = {
+    1: [720, 0],
+    2: [720, -90],
+    3: [630, 0],
+    4: [810, 0],
+    5: [720, 90],
+    6: [720, 180],
+  };
+
+  function faceDots(face, value) {
+    PIPS[value].forEach((pip) => {
+      const dot = document.createElement("i");
+      dot.style.gridColumn = `${(pip % 3) + 1}`;
+      dot.style.gridRow = `${Math.floor(pip / 3) + 1}`;
+      face.append(dot);
+    });
+  }
+
+  function buildCube(value) {
+    const cube = document.createElement("span");
+    cube.className = "cube";
+    for (let n = 1; n <= 6; n += 1) {
+      const face = document.createElement("span");
+      face.className = `face n${n}`;
+      faceDots(face, n);
+      cube.append(face);
+    }
+    const land = LAND[value];
+    cube.style.transform = `rotateX(${land[0]}deg) rotateY(${land[1]}deg)`;
+    return cube;
+  }
+
+  function throwCount() {
+    return game && game.phase === "order" ? 1 : 2;
+  }
+
+  function canThrow() {
+    return Boolean(game && myTurn() && !game.rolled && !game.awaiting && !busy && (game.phase === "order" || game.phase === "play"));
+  }
+
+  function boardPercent(event) {
+    const box = boardEl.getBoundingClientRect();
+    return {
+      x: ((event.clientX - box.left) / box.width) * 100,
+      y: ((event.clientY - box.top) / box.height) * 100,
+    };
+  }
+
+  function pieceBodies() {
+    return [...boardEl.querySelectorAll(".piece")].map((node) => ({
+      x: parseFloat(node.style.left),
+      y: parseFloat(node.style.top),
+    })).filter((piece) => Number.isFinite(piece.x) && Number.isFinite(piece.y));
+  }
+
+  function hideSling() {
+    sling.style.display = "none";
+  }
+
+  function slingColor(amount) {
+    const stops = [[122, 168, 188], [231, 197, 106], [214, 84, 42]];
+    const scaled = Math.max(0, Math.min(1, amount)) * (stops.length - 1);
+    const index = Math.min(stops.length - 2, Math.floor(scaled));
+    const blend = scaled - index;
+    const from = stops[index];
+    const to = stops[index + 1];
+    const channel = from.map((value, at) => Math.round(value + (to[at] - value) * blend));
+    return `rgb(${channel[0]}, ${channel[1]}, ${channel[2]})`;
+  }
+
+  function showSling(anchor, pull) {
+    const dx = pull.x - anchor.x;
+    const dy = pull.y - anchor.y;
+    const reach = Math.hypot(dx, dy);
+    if (reach < 1.4) {
+      hideSling();
+      return;
+    }
+    const turn = Math.atan2(dy, dx) * 180 / Math.PI;
+    const scale = 0.72 + Math.min(reach, 28) / 28 * 0.85;
+    const color = slingColor(reach / 28);
+    sling.style.display = "block";
+    slingArrow.setAttribute("fill", color);
+    slingArrow.style.filter = `drop-shadow(0 0 1.4px ${color})`;
+    slingArrow.setAttribute("transform", `translate(${anchor.x} ${anchor.y}) rotate(${turn}) scale(${scale})`);
+  }
+
+  function paintDice(dice, lifted) {
+    diceBox.hidden = false;
+    if (!sling.isConnected) diceBox.prepend(sling);
+    const shells = [...diceBox.querySelectorAll(".die3d")];
+    while (shells.length < dice.length) {
+      const shell = document.createElement("button");
+      shell.type = "button";
+      shell.className = "die3d live";
+      shell.append(buildCube(1));
+      diceBox.append(shell);
+      shells.push(shell);
+    }
+    while (shells.length > dice.length) shells.pop().remove();
+    dice.forEach((die, index) => {
+      const shell = shells[index];
+      shell.style.left = `${die.x}%`;
+      shell.style.top = `${die.y}%`;
+      shell.classList.toggle("held", lifted);
+      shell.disabled = !canThrow();
+      shell.setAttribute("aria-label", die.value ? `Кубик ${die.value}` : "Кубик");
+      const pose = die.value ? Dice.poseOf(die.value) : [die.rx, die.ry];
+      const spin = die.value ? 0 : (die.rz || 0);
+      const hop = lifted ? 16 : (die.hop || 0);
+      shell.style.filter = lifted ? "" : `drop-shadow(${(hop * 0.22).toFixed(2)}px ${(2 + hop * 0.4).toFixed(2)}px 1px rgba(0,0,0,0.5))`;
+      shell.firstChild.style.transform = `translateZ(${hop}px) rotateX(${pose[0]}deg) rotateY(${pose[1]}deg) rotateZ(${spin}deg)`;
+    });
+  }
+
+  function chase(from, to) {
+    return {
+      x: from.x + (to.x - from.x) * 0.42,
+      y: from.y + (to.y - from.y) * 0.42,
+    };
+  }
+
+  function carryDice(at) {
+    return hand.dice.map((die, index) => {
+      const side = hand.dice.length === 1 ? 0 : (index === 0 ? -1.7 : 1.7);
+      return Object.assign({}, die, { x: at.x + side, y: at.y });
+    });
+  }
+
+  function aimDice(anchor, pull) {
+    const dx = pull.x - anchor.x;
+    const dy = pull.y - anchor.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const px = -dy / len;
+    const py = dx / len;
+    return hand.dice.map((die, index) => {
+      const side = hand.dice.length === 1 ? 0 : (index === 0 ? -1.8 : 1.8);
+      return Object.assign({}, die, { x: pull.x + px * side, y: pull.y + py * side });
+    });
+  }
+
+  function stopThrow() {
+    if (flyFrame) cancelAnimationFrame(flyFrame);
+    flyFrame = 0;
+  }
+
+  function finishThrow(result) {
+    stopThrow();
+    hideSling();
+    const flown = hand && hand.flown >= 0 ? hand.flown : -1;
+    const count = hand ? hand.dice.length : throwCount();
+    if (result.foul && flown < 0) {
+      noticeLine.textContent = "Кубик встал на фишку. Перекинь";
+      tableSound("deny");
+      hand = { phase: "held", dice: Dice.ready(count), flown: -1 };
+      boardEl.classList.add("carrying");
+      paintDice(hand.dice, true);
+      return;
+    }
+    const values = result.dice.map((die) => die.value || Dice.faceOf(die.rx, die.ry));
+    if (game.phase === "order" && flown >= 0) {
+      noticeLine.textContent = "Кубик улетел. Брось ещё раз";
+      tableSound("deny");
+      hand = { phase: "held", dice: Dice.ready(1), flown: -1 };
+      boardEl.classList.add("carrying");
+      paintDice(hand.dice, true);
+      return;
+    }
+    landed = result.dice;
+    hand = null;
+    if (mode === "local") {
+      let step = Ludo.roll(game, ...values);
+      if (step.ok && flown >= 0) {
+        const skipped = Ludo.fly(step.state, flown);
+        if (skipped.ok) step = skipped;
+      }
+      applyStep(step);
+      buzz("light");
+      return;
+    }
+    online("roll", { faces: values, flown: flown >= 0 ? flown : null });
+    buzz("light");
+  }
+
+  function tickThrow(now) {
+    if (!hand || hand.phase !== "fly" || screenTable.hidden || document.hidden) {
+      stopThrow();
+      return;
+    }
+    const frame = Math.min(0.05, (now - hand.last) / 1000 || 0.016);
+    hand.last = now;
+    hand.acc = (hand.acc || 0) + frame;
+    const step = 1 / 60;
+    let result = null;
+    let guard = 0;
+    while (hand.acc >= step && guard < 4) {
+      result = Dice.step(hand.dice, pieceBodies(), step);
+      hand.dice = result.dice;
+      if (result.flown >= 0 && hand.flown < 0) hand.flown = result.flown;
+      hearRoll(result);
+      hand.acc -= step;
+      guard += 1;
+      if (!result.moving) {
+        hand.acc = 0;
+        break;
+      }
+    }
+    if (!result) {
+      flyFrame = requestAnimationFrame(tickThrow);
+      return;
+    }
+    paintDice(hand.dice, false);
+    if (result.moving) {
+      flyFrame = requestAnimationFrame(tickThrow);
+      return;
+    }
+    finishThrow(result);
+  }
+
+  function renderDice() {
+    if (hand && (hand.phase === "aim" || hand.phase === "fly")) return;
+    if (hand && hand.phase === "held") {
+      boardEl.classList.add("carrying");
+      paintDice(hand.dice, true);
+      return;
+    }
+    if (!drag) boardEl.classList.remove("carrying");
+    if (canThrow()) {
+      const count = throwCount();
+      if (!hand || hand.dice.length !== count) hand = { phase: "ready", dice: Dice.ready(count), flown: -1 };
+      hideSling();
+      paintDice(hand.dice, false);
+      return;
+    }
+    hand = null;
+    hideSling();
+    const values = game.dice.slice();
+    const flown = Number.isInteger(game.flown) ? game.flown : -1;
+    if (!values.length) {
+      diceBox.hidden = true;
+      return;
+    }
+    const dice = values.map((value, index) => {
+      const kept = landed && landed[index] && !landed[index].gone ? landed[index] : null;
+      const pose = Dice.poseOf(value);
+      return {
+        x: kept ? kept.x : 46 + index * 8,
+        y: kept ? kept.y : 68,
+        rx: pose[0],
+        ry: pose[1],
+        rz: 0,
+        value,
+        gone: flown === index,
+      };
+    }).filter((die) => !die.gone);
+    if (!dice.length) {
+      diceBox.hidden = true;
+      return;
+    }
+    paintDice(dice, false);
+  }
+
+  function cellUnder(event) {
+    const under = document.elementFromPoint(event.clientX, event.clientY);
+    const spot = under && under.closest ? under.closest(".cell, .zone") : null;
+    if (!spot) return undefined;
+    if (spot.dataset.off === "1") return null;
+    return spot.dataset.cell || undefined;
+  }
+
+  function endDrag(event, commit) {
+    if (!drag || event.pointerId !== drag.pointer) return false;
+    const node = drag.node;
+    const cell = commit && drag.moved ? cellUnder(event) : undefined;
+    drag = null;
+    boardEl.classList.remove("carrying");
+    try { node.releasePointerCapture(event.pointerId); } catch (error) {}
+    if (cell === undefined) {
+      picked = "";
+      renderTable();
+      return true;
+    }
+    actMove(cell);
+    return true;
+  }
+
+  function onThrowDown(event) {
+    if (!game || screenTable.hidden) return;
+    primeDiceSound();
+    const pieceNode = event.target.closest(".piece");
+    if (pieceNode && myTurn() && !busy && (!hand || hand.phase === "ready" || hand.phase === "held")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (hand && hand.phase === "held") {
+        hand.phase = "ready";
+        hideSling();
+      }
+      swallow = true;
+      picked = pieceNode.dataset.piece;
+      const at = boardPercent(event);
+      drag = { pointer: event.pointerId, node: pieceNode, ox: at.x, oy: at.y, x: at.x, y: at.y, moved: false };
+      pieceNode.style.left = `${at.x}%`;
+      pieceNode.style.top = `${at.y}%`;
+      pieceNode.classList.add("picked", "dragging");
+      boardEl.classList.add("carrying");
+      noticeLine.textContent = "";
+      try { pieceNode.setPointerCapture(event.pointerId); } catch (error) {}
+      return;
+    }
+    const die = event.target.closest(".die3d");
+    if (die && canThrow() && (!hand || hand.phase === "ready")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!hand) hand = { phase: "ready", dice: Dice.ready(throwCount()), flown: -1 };
+      hand.phase = "held";
+      hand.flown = -1;
+      hand.follow = boardPercent(event);
+      hand.dice = carryDice(hand.follow);
+      boardEl.classList.add("carrying");
+      noticeLine.textContent = "Ткни в любое место поля и натяни оттуда";
+      paintDice(hand.dice, true);
+      return;
+    }
+    if (!hand || hand.phase !== "held") return;
+    event.preventDefault();
+    swallow = true;
+    hand.phase = "aim";
+    boardEl.classList.add("carrying");
+    hand.anchor = boardPercent(event);
+    hand.pull = hand.anchor;
+    hand.pointer = event.pointerId;
+    try { boardEl.setPointerCapture(event.pointerId); } catch (error) {}
+    showSling(hand.anchor, hand.pull);
+  }
+
+  function onThrowMove(event) {
+    if (drag && event.pointerId === drag.pointer) {
+      const at = boardPercent(event);
+      drag.x += (at.x - drag.x) * 0.45;
+      drag.y += (at.y - drag.y) * 0.45;
+      if (Math.hypot(at.x - drag.ox, at.y - drag.oy) > 1.6) drag.moved = true;
+      drag.node.style.left = `${drag.x}%`;
+      drag.node.style.top = `${drag.y}%`;
+      drag.node.style.transform = "translate(-50%, -70%)";
+      return;
+    }
+    if (hand && hand.phase === "held") {
+      const at = boardPercent(event);
+      hand.follow = chase(hand.follow || at, at);
+      hand.dice = carryDice(hand.follow);
+      paintDice(hand.dice, true);
+      return;
+    }
+    if (!hand || hand.phase !== "aim" || event.pointerId !== hand.pointer) return;
+    hand.pull = boardPercent(event);
+    showSling(hand.anchor, hand.pull);
+    paintDice(aimDice(hand.anchor, hand.pull), true);
+  }
+
+  function onThrowUp(event) {
+    if (endDrag(event, event.type !== "pointercancel")) return;
+    if (!hand || hand.phase !== "aim" || event.pointerId !== hand.pointer) return;
+    const pull = boardPercent(event);
+    const shot = Dice.launch(aimDice(hand.anchor, pull), hand.anchor, pull);
+    hideSling();
+    if (!shot) {
+      hand.phase = "held";
+      hand.follow = pull;
+      hand.dice = carryDice(pull);
+      boardEl.classList.add("carrying");
+      paintDice(hand.dice, true);
+      return;
+    }
+    hand.phase = "fly";
+    boardEl.classList.remove("carrying");
+    hand.dice = shot;
+    hand.flown = -1;
+    hand.acc = 0;
+    hand.last = performance.now();
+    noticeLine.textContent = "";
+    openAudio();
+    if (portraitStill) {
+      let guard = 0;
+      let result = null;
+      do {
+        result = Dice.step(hand.dice, pieceBodies(), 0.032);
+        hand.dice = result.dice;
+        if (result.flown >= 0 && hand.flown < 0) hand.flown = result.flown;
+        guard += 1;
+      } while (result.moving && guard < 240);
+      paintDice(hand.dice, false);
+      hearRoll(result);
+      finishThrow(result);
+      return;
+    }
+    flyFrame = requestAnimationFrame(tickThrow);
+  }
+
+  boardEl.addEventListener("pointerdown", onThrowDown);
+  boardEl.addEventListener("pointermove", onThrowMove);
+  boardEl.addEventListener("pointerup", onThrowUp);
+  boardEl.addEventListener("pointercancel", onThrowUp);
+  boardEl.addEventListener("click", (event) => {
+    if (!swallow) return;
+    swallow = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+
+  const portraitStill = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    || (navigator.hardwareConcurrency || 8) <= 2
+    || Boolean(navigator.connection && navigator.connection.saveData);
+  const stages = new Map();
+  const images = new Map();
+  const loads = new Map();
+  let portraitLoop = 0;
+
+  function loadClip(clip) {
+    if (images.has(clip.src)) return Promise.resolve(images.get(clip.src));
+    if (loads.has(clip.src)) return loads.get(clip.src);
+    const task = new Promise((resolve) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        images.set(clip.src, img);
+        resolve(img);
+      };
+      img.onerror = () => resolve(null);
+      img.src = clip.src;
+    });
+    loads.set(clip.src, task);
+    return task;
+  }
+
+  function showFrame(sprite, img, frame, frames) {
+    sprite.style.backgroundImage = `url("${img.src}")`;
+    sprite.style.backgroundRepeat = "no-repeat";
+    sprite.style.backgroundSize = frames > 1 ? `${frames * 100}% auto` : "cover";
+    const x = frames > 1 ? (frame / (frames - 1)) * 100 : 50;
+    sprite.style.backgroundPosition = `${x}% 8%`;
+  }
+
+  function arm(node, clipName) {
+    const clip = node.hero[clipName];
+    if (!clip) return;
+    node.clip = clipName;
+    node.step = 0;
+    node.until = performance.now() + clip.hold[0];
+    if (clipName === "idle") node.back = 0;
+    const img = images.get(clip.src);
+    if (img) showFrame(node.sprite, img, clip.reel[0], clip.frames);
+  }
+
+  function playClip() {}
+
+  function cueHeroes(prev, next) {
+    if (!prev || !next || prev === next) return;
+    const line = next.log[next.log.length - 1] || "";
+    const fresh = next.log.length !== prev.log.length;
+    if (!fresh && next.turn === prev.turn) return;
+    if (fresh && /вылетел/.test(line)) {
+      playClip(prev.turn, "lose");
+      if (next.turn !== prev.turn) playClip(next.turn, "react");
+      return;
+    }
+    if (fresh && / на .+, домик$/.test(line)) {
+      playClip(next.turn, "win");
+      return;
+    }
+    if (fresh && (/бросил/.test(line) || /:\s\d/.test(line))) {
+      playClip(prev.turn, "react");
+      if (next.turn !== prev.turn) playClip(next.turn, "react");
+      return;
+    }
+    if (fresh && /Первым ходит/.test(line)) {
+      playClip(next.turn, "react");
+      return;
+    }
+    if (next.turn !== prev.turn) playClip(next.turn, "react");
+  }
+
+  function clearMotes(node) {
+    const canvas = node.motes;
+    if (!canvas.width) return;
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function drawMotes(node, now) {
+    const canvas = node.motes;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w < 2 || h < 2) return;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      node.bits = null;
+    }
+    if (!node.bits) {
+      node.bits = Array.from({ length: 10 }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        v: 8 + Math.random() * 16,
+        s: 1 + Math.random() * 1.4,
+        p: Math.random() * 6,
+      }));
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = node.hero.mote;
+    const t = now / 1000;
+    for (const bit of node.bits) {
+      let y = (bit.y - t * bit.v) % h;
+      if (y < 0) y += h;
+      const x = bit.x + Math.sin(t * 2 + bit.p) * 3;
+      ctx.globalAlpha = 0.3 + 0.45 * (0.5 + 0.5 * Math.sin(t * 3 + bit.p));
+      ctx.beginPath();
+      ctx.arc(x, y, bit.s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawEmbers(now) {
+    const w = embers.clientWidth;
+    const h = embers.clientHeight;
+    if (w < 2 || h < 2) return;
+    if (embers.width !== w || embers.height !== h) {
+      embers.width = w;
+      embers.height = h;
+      sparks = null;
+    }
+    if (!sparks) {
+      sparks = Array.from({ length: 26 }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        v: 0.04 + Math.random() * 0.07,
+        s: 0.7 + Math.random() * 1.3,
+        p: Math.random() * 6,
+      }));
+    }
+    const host = felt.getBoundingClientRect();
+    const board = boardWrap.getBoundingClientRect();
+    const left = board.left - host.left;
+    const top = board.top - host.top;
+    const right = left + board.width;
+    const bottom = top + board.height;
+    const ctx = embers.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    const t = now / 1000;
+    for (const bit of sparks) {
+      let y = (bit.y - t * bit.v) % 1;
+      if (y < 0) y += 1;
+      const x = bit.x * w + Math.sin(t * 1.3 + bit.p) * 5;
+      const py = y * h;
+      if (x > left && x < right && py > top && py < bottom) continue;
+      ctx.globalAlpha = 0.28 + 0.4 * (0.5 + 0.5 * Math.sin(t * 3 + bit.p));
+      ctx.fillStyle = bit.p > 3 ? "#ffb15a" : "#e7c56a";
+      ctx.beginPath();
+      ctx.arc(x, py, bit.s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    [[left, top], [right, top], [left, bottom], [right, bottom]].forEach(([fx, fy], index) => {
+      const flick = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 7 + index));
+      const glow = ctx.createRadialGradient(fx, fy, 0, fx, fy, 22);
+      glow.addColorStop(0, `rgba(255, 186, 70, ${0.5 * flick})`);
+      glow.addColorStop(1, "rgba(255, 110, 24, 0)");
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 22, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  const cosmos = document.createElement("canvas");
+  cosmos.className = "cosmos";
+  cosmos.setAttribute("aria-hidden", "true");
+  document.body.prepend(cosmos);
+  let skySize = "";
+
+  function paintSky(ctx, pw, ph) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, pw, ph);
+    const angle = -0.58;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    ctx.save();
+    ctx.translate(pw / 2, ph / 2);
+    ctx.rotate(angle);
+    const band = ctx.createLinearGradient(0, -ph * 0.18, 0, ph * 0.18);
+    band.addColorStop(0, "rgba(0,0,0,0)");
+    band.addColorStop(0.4, "rgba(36, 32, 28, 0.55)");
+    band.addColorStop(0.5, "rgba(78, 72, 64, 0.22)");
+    band.addColorStop(0.6, "rgba(18, 22, 32, 0.4)");
+    band.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = band;
+    ctx.fillRect(-pw, -ph * 0.2, pw * 2, ph * 0.4);
+    ctx.fillStyle = "rgba(0,0,0,0.32)";
+    for (let lane = 0; lane < 4; lane += 1) {
+      ctx.beginPath();
+      ctx.ellipse((Math.random() - 0.5) * pw * 0.65, (lane - 1.5) * ph * 0.016, pw * (0.16 + Math.random() * 0.14), ph * 0.01, (Math.random() - 0.5) * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    const dust = ctx.createRadialGradient(pw * 0.74, ph * 0.28, 0, pw * 0.74, ph * 0.28, ph * 0.2);
+    dust.addColorStop(0, "rgba(96, 58, 48, 0.14)");
+    dust.addColorStop(0.6, "rgba(32, 28, 40, 0.05)");
+    dust.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = dust;
+    ctx.fillRect(0, 0, pw, ph);
+    const colors = ["#f6f4f1", "#eef2ff", "#ffe4c2", "#ffc89a", "#d7e4ff"];
+    const count = Math.min(4200, Math.round((pw * ph) / 420));
+    for (let i = 0; i < count; i += 1) {
+      const mag = Math.pow(Math.random(), 5);
+      let x;
+      let y;
+      if (Math.random() < 0.64) {
+        const along = (Math.random() - 0.5) * pw * 1.35;
+        const across = (Math.random() + Math.random() + Math.random() - 1.5) * ph * 0.065;
+        x = pw / 2 + along * cos - across * sin;
+        y = ph / 2 + along * sin + across * cos;
+      } else {
+        x = Math.random() * pw;
+        y = Math.random() * ph;
+      }
+      ctx.globalAlpha = 0.15 + mag * 0.85;
+      ctx.fillStyle = colors[Math.floor(Math.random() * (mag > 0.72 ? colors.length : 2))];
+      const size = mag > 0.84 ? 2 : 1;
+      ctx.fillRect(x, y, size, size);
+      if (mag > 0.97) {
+        ctx.globalAlpha = 0.4;
+        ctx.fillRect(x - 3, y, 8, 1);
+        ctx.fillRect(x + 1, y - 3, 1, 8);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawCosmos() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = cosmos.clientWidth;
+    const h = cosmos.clientHeight;
+    if (w < 2 || h < 2) return;
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    const key = `${pw}x${ph}`;
+    if (skySize === key) return;
+    cosmos.width = pw;
+    cosmos.height = ph;
+    paintSky(cosmos.getContext("2d"), pw, ph);
+    skySize = key;
+  }
+
+  function tickPortraits(now) {
+    portraitLoop = requestAnimationFrame(tickPortraits);
+    if (document.hidden) return;
+    if (portraitStill) return;
+    if (!screenTable.hidden) drawEmbers(now);
+    stages.forEach((node) => {
+      const plate = node.stage.parentElement;
+      if (plate && plate.classList.contains("active")) drawMotes(node, now);
+      else clearMotes(node);
+    });
+  }
+
+  function mountHero(plate, hero) {
+    const ready = plate.querySelector(".portrait");
+    if (ready && ready.dataset.hero === hero.id) return;
+    plate.replaceChildren();
+    const stage = document.createElement("div");
+    stage.className = "portrait";
+    stage.dataset.hero = hero.id;
+    const face = document.createElement("img");
+    face.className = "hero-gif";
+    face.alt = "";
+    face.dataset.play = hero.idle.src;
+    face.dataset.poster = hero.idle.poster;
+    face.src = portraitStill ? hero.idle.poster : hero.idle.src;
+    face.setAttribute("aria-label", `${hero.name}, ${hero.factionName}`);
+    const motes = document.createElement("canvas");
+    motes.className = "motes";
+    motes.setAttribute("aria-hidden", "true");
+    stage.append(face, motes);
+    plate.append(stage);
+    const node = { stage, motes, hero, bits: null };
+    stages.set(hero.id, node);
+    if (!portraitLoop && !portraitStill) portraitLoop = requestAnimationFrame(tickPortraits);
+  }
+
+  function renderSeats() {
+    const seat = viewer();
+    game.names.forEach((name, index) => {
+      const faceName = faces[(index - seat + 4) % 4];
+      const plate = document.querySelector(`.felt .nameplate.${faceName}`);
+      const hero = Heroes.bySeat(index);
+      if (!plate || !hero) return;
+      plate.className = `nameplate ${faceName} ${Ludo.COLORS[index].id}`;
+      if (index === game.turn) plate.classList.add("active");
+      mountHero(plate, hero);
+    });
+  }
+
+  function renderTable() {
+    const seat = viewer();
+    const line = game.log[game.log.length - 1] || "";
+    document.querySelector("#table-kicker").textContent = mode === "online" ? `Комната ${roomId}` : "За одним экраном";
+    const hint = Ludo.hint(game);
+    const changed = statusLine.textContent !== hint;
+    statusLine.className = Ludo.COLORS[game.turn].id;
+    statusLine.textContent = hint;
+    if (changed) {
+      void statusLine.offsetWidth;
+      statusLine.classList.add("speak");
+    }
+    logLine.hidden = false;
+    logLine.textContent = line === hint ? "" : line;
+    renderSeats();
+    drawBoard(seat);
+    drawPieces(seat);
+    renderDice();
+    const drawWait = myTurn() && Ludo.canConfirm(game);
+    passButton.hidden = !(drawWait || (myTurn() && Ludo.canPass(game)));
+    passButton.textContent = drawWait ? "Дальше" : "Передать ход";
+    extraButton.hidden = !(myTurn() && Ludo.canAgain(game));
+    if (!aimed) {
+      aimed = true;
+      requestAnimationFrame(() => {
+        boardWrap.scrollTop = boardWrap.scrollHeight;
+        boardWrap.scrollLeft = Math.max(0, (boardWrap.scrollWidth - boardWrap.clientWidth) / 2);
+      });
+    }
+  }
+
+  function applyStep(result, sound) {
+    if (!result.ok) {
+      noticeLine.textContent = result.note;
+      tableSound("deny");
+      return;
+    }
+    noticeLine.textContent = "";
+    if (sound) tableSound(sound);
+    const prev = game;
+    game = result.state;
+    if (picked && !game.pieces.some((item) => item.id === picked)) picked = "";
+    renderTable();
+    cueHeroes(prev, game);
+  }
+
+  function renderLobby(data) {
+    document.querySelector("#room-code").textContent = data.roomId;
+    const link = `${location.origin}${location.pathname}?room=${data.roomId}`;
+    document.querySelector("#room-link").value = link;
+    const list = document.querySelector("#lobby-seats");
+    list.replaceChildren();
+    data.seats.forEach((seat) => {
+      const item = document.createElement("li");
+      item.className = `seat ${seat.color}`;
+      const name = document.createElement("b");
+      const mark = document.createElement("i");
+      mark.className = "swatch";
+      name.append(mark, document.createTextNode(` ${seat.filled ? seat.name : "Ждём"}`));
+      item.append(name);
+      list.append(item);
+    });
+  }
+
+  function applyOnline(data) {
+    if (!data || typeof data.stamp !== "number") return;
+    if (data.roomId === roomId && data.stamp === seenStamp) return;
+    roomId = data.roomId;
+    you = data.you;
+    seenStamp = data.stamp;
+    if (data.token) {
+      token = data.token;
+      sessionStorage.setItem(`ludo-${roomId}`, token);
+    }
+    if (!data.game) {
+      show("lobby");
+      renderLobby(data);
+      return;
+    }
+    const prev = game;
+    game = data.game;
+    show("table");
+    renderTable();
+    cueHeroes(prev, game);
+    if (pieceShifted(prev, data.game)) tableSound("place");
+  }
+
+  async function api(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Не вышло");
+    return data;
+  }
+
+  function openStream() {
+    if (source) source.close();
+    source = new EventSource(`/api/rooms/${roomId}/stream?token=${encodeURIComponent(token)}`);
+    source.onmessage = (event) => applyOnline(JSON.parse(event.data));
+  }
+
+  async function online(action, body) {
+    if (busy) return;
+    busy = true;
+    noticeLine.textContent = "";
+    try {
+      applyOnline(await api(`/api/rooms/${roomId}/${action}`, Object.assign({ token }, body || {})));
+    } catch (error) {
+      noticeLine.textContent = error.message;
+      tableSound("deny");
+      if (game) renderTable();
+    } finally {
+      busy = false;
+    }
+  }
+
+  function actMove(cell) {
+    if (busy || !game || !myTurn()) return;
+    if (!picked) return;
+    noticeLine.textContent = "";
+    if (mode === "local") {
+      const result = Ludo.move(game, picked, cell);
+      if (result.ok) picked = "";
+      else renderTable();
+      applyStep(result, result.ok ? "place" : "");
+      return;
+    }
+    const piece = picked;
+    picked = "";
+    online("move", { piece, cell });
+  }
+
+  document.querySelector("#local-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const names = [...event.currentTarget.querySelectorAll("input")].map((input) => input.value);
+    mode = "local";
+    if (source) source.close();
+    game = Ludo.createGame({ names });
+    picked = "";
+    drag = null;
+    hand = null;
+    landed = null;
+    aimed = false;
+    noticeLine.textContent = "";
+    show("table");
+    renderTable();
+  });
+
+  document.querySelector("#online-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = document.querySelector("#menu-error");
+    error.textContent = "";
+    try {
+      seenStamp = -1;
+      const data = await api("/api/rooms", { name: document.querySelector("#my-name").value });
+      token = data.token;
+      mode = "online";
+      openStream();
+      applyOnline(data);
+    } catch (err) {
+      error.textContent = err.message;
+    }
+  });
+
+  document.querySelector("#join").addEventListener("click", () => {
+    const code = document.querySelector("#code").value.trim().toUpperCase();
+    joinRoom(code, document.querySelector("#my-name").value, "");
+  });
+
+  document.querySelector("#copy").addEventListener("click", async () => {
+    const link = document.querySelector("#room-link");
+    link.focus();
+    link.select();
+    try {
+      await navigator.clipboard.writeText(link.value);
+      document.querySelector("#copy").textContent = "Скопировано";
+    } catch (error) {
+      document.querySelector("#copy").textContent = "Выделите ссылку";
+    }
+  });
+
+  document.querySelector("#lobby-menu").addEventListener("click", () => {
+    if (source) source.close();
+    show("menu");
+  });
+
+  document.querySelector("#table-menu").addEventListener("click", () => {
+    if (source) source.close();
+    show("menu");
+  });
+
+  passButton.addEventListener("click", () => {
+    if (mode === "local") applyStep(game.phase === "order" ? Ludo.confirm(game) : Ludo.pass(game));
+    else online("pass");
+  });
+
+  extraButton.addEventListener("click", () => {
+    if (mode === "local") applyStep(Ludo.again(game));
+    else online("again");
+  });
+
+  document.querySelector("#menu-rules").addEventListener("click", () => rulesBox.showModal());
+  document.querySelector("#table-rules").addEventListener("click", () => rulesBox.showModal());
+  document.querySelector("#close-rules").addEventListener("click", () => rulesBox.close());
+
+  async function joinRoom(code, name, saved) {
+    const error = document.querySelector("#menu-error");
+    error.textContent = "";
+    if (!code) {
+      error.textContent = "Введите код комнаты";
+      return;
+    }
+    try {
+      seenStamp = -1;
+      const data = await api(`/api/rooms/${code}/join`, { name, token: saved });
+      token = data.token;
+      mode = "online";
+      openStream();
+      applyOnline(data);
+    } catch (err) {
+      error.textContent = err.message;
+      show("menu");
+    }
+  }
+
+  drawCosmos();
+  if (!portraitStill && !portraitLoop) portraitLoop = requestAnimationFrame(tickPortraits);
+  fitViewport();
+  window.addEventListener("resize", fitViewport);
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", fitViewport);
+  document.addEventListener("visibilitychange", pauseApp);
+  window.addEventListener("load", fitViewport);
+  const preset = new URLSearchParams(location.search).get("room");
+  const known = maxName();
+  if (known) document.querySelector("#my-name").value = known;
+  if (preset) {
+    const code = preset.toUpperCase();
+    document.querySelector("#code").value = code;
+    const saved = sessionStorage.getItem(`ludo-${code}`) || "";
+    if (saved) joinRoom(code, known, saved);
+  }
+})();
