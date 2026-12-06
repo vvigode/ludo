@@ -86,7 +86,28 @@ function view(room, token) {
     seats: room.seats.map(publicSeat),
     game: room.game,
     rest: room.rest || null,
+    paused: Boolean(room.paused),
   };
+}
+
+function adopt(room, index) {
+  const seat = room.seats[index];
+  const old = seat.token;
+  const token = crypto.randomBytes(24).toString("hex");
+  clearKick(room, old);
+  room.seats[index] = copySeat(seat, { token, presence: "offline", deadline: 0 });
+  const note = "event: moved\ndata: {}\n\n";
+  for (const client of [...room.streams]) {
+    if (client.token !== old) continue;
+    try {
+      client.res.write(note);
+      client.res.end();
+    } catch (error) {
+      room.streams.delete(client);
+    }
+  }
+  signal(room);
+  return token;
 }
 
 function touch(room) {
@@ -383,6 +404,14 @@ const server = http.createServer(async (req, res) => {
       let token = String(body.token || "");
       let seat = seatOf(room, token);
       if (seat < 0) {
+        const wanted = String(body.name || "").replace(/\s+/g, " ").trim().slice(0, 16);
+        const same = wanted
+          ? room.seats.findIndex((item) => item && item.name.toLowerCase() === wanted.toLowerCase())
+          : -1;
+        if (same >= 0) {
+          token = adopt(room, same);
+          return send(res, 200, { token, ...view(room, token) });
+        }
         seat = room.seats.findIndex((item) => !item);
         if (seat < 0) return send(res, 403, { error: "Стол уже полный" });
         token = crypto.randomBytes(24).toString("hex");
@@ -434,6 +463,7 @@ const server = http.createServer(async (req, res) => {
       room.seats[seat] = null;
       room.game = null;
       room.rest = null;
+      room.paused = false;
       touch(room);
       return send(res, 200, { ok: true });
     }
@@ -445,9 +475,18 @@ const server = http.createServer(async (req, res) => {
         names: room.seats.map((item) => item.name),
       });
       room.rest = null;
+      room.paused = false;
       touch(room);
       return send(res, 200, view(room, token));
     }
+
+    if (action === "pause") {
+      room.paused = !room.paused;
+      touch(room);
+      return send(res, 200, view(room, token));
+    }
+
+    if (room.paused) return send(res, 409, { error: "Пауза" });
 
     if (room.game.turn !== seat) return send(res, 409, { error: "Сейчас не ваш ход" });
 

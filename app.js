@@ -58,6 +58,7 @@
   let gesture = 1;
   let watch = null;
   let lobbyTick = 0;
+  let paused = false;
   let liveQueued = null;
   let liveTimer = 0;
   const sling = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -541,7 +542,7 @@
   }
 
   function canThrow() {
-    return Boolean(game && myTurn() && !game.rolled && !game.awaiting && !busy && (game.phase === "order" || game.phase === "play"));
+    return Boolean(game && !paused && myTurn() && !game.rolled && !game.awaiting && !busy && (game.phase === "order" || game.phase === "play"));
   }
 
   function boardPercent(event) {
@@ -905,7 +906,7 @@
     if (!game || screenTable.hidden) return;
     primeDiceSound();
     const pieceNode = event.target.closest(".piece");
-    if (pieceNode && myTurn() && !busy && (!hand || hand.phase === "ready" || hand.phase === "held")) {
+    if (pieceNode && !paused && myTurn() && !busy && (!hand || hand.phase === "ready" || hand.phase === "held")) {
       event.preventDefault();
       event.stopPropagation();
       if (hand && hand.phase === "held") {
@@ -1382,7 +1383,7 @@
     const seat = viewer();
     const line = game.log[game.log.length - 1] || "";
     document.querySelector("#table-kicker").textContent = mode === "online" ? `Комната ${roomId}` : "За одним экраном";
-    const hint = Ludo.hint(game);
+    const hint = paused ? "Пауза" : Ludo.hint(game);
     const changed = statusLine.textContent !== hint;
     statusLine.className = Ludo.COLORS[game.turn].id;
     statusLine.textContent = hint;
@@ -1397,10 +1398,17 @@
     drawPieces(seat);
     renderDice();
     if (watch) showWatch(watch.seat, watch.live, true);
-    const drawWait = myTurn() && Ludo.canConfirm(game);
-    passButton.hidden = !(drawWait || (myTurn() && Ludo.canPass(game)));
+    const drawWait = !paused && myTurn() && Ludo.canConfirm(game);
+    passButton.hidden = paused || !(drawWait || (myTurn() && Ludo.canPass(game)));
     passButton.textContent = drawWait ? "Дальше" : "Передать ход";
-    extraButton.hidden = !(myTurn() && Ludo.canAgain(game));
+    extraButton.hidden = paused || !(myTurn() && Ludo.canAgain(game));
+    const pauseButton = document.querySelector("#table-pause");
+    pauseButton.hidden = mode !== "online";
+    pauseButton.classList.toggle("on", paused);
+    pauseButton.setAttribute("aria-pressed", paused ? "true" : "false");
+    pauseButton.textContent = paused ? "Снять" : "Пауза";
+    if (paused) noticeLine.textContent = "Фишки не двигаются";
+    else if (noticeLine.textContent === "Фишки не двигаются") noticeLine.textContent = "";
     if (!aimed) {
       aimed = true;
       requestAnimationFrame(() => {
@@ -1467,6 +1475,7 @@
       rememberSeat(roomId, token);
     }
     if (Array.isArray(data.seats)) takeSeats(data.seats);
+    paused = Boolean(data.paused);
     paintReady();
     if (!data.game) {
       watch = null;
@@ -1540,6 +1549,28 @@
       paintReady();
       if (!screenLobby.hidden) renderLobby({ roomId, seats: roster });
       if (!screenTable.hidden && game) renderSeats();
+    });
+    source.addEventListener("moved", () => {
+      const code = roomId;
+      leaving = true;
+      source.close();
+      source = null;
+      stopThrow();
+      hideSling();
+      forgetSeat(code);
+      token = "";
+      roomId = "";
+      you = -1;
+      seenStamp = -1;
+      game = null;
+      hand = null;
+      drag = null;
+      watch = null;
+      landed = null;
+      paused = false;
+      leaving = false;
+      show("menu");
+      document.querySelector("#menu-error").textContent = "Партия открыта на другом устройстве";
     });
     source.addEventListener("live", (event) => {
       let data = null;
@@ -1689,6 +1720,7 @@
   document.querySelector("#lobby-ready").addEventListener("click", () => roomPost("ready"));
   document.querySelector("#lobby-hold").addEventListener("click", () => roomPost("hold"));
   document.querySelector("#table-leave").addEventListener("click", leaveRoom);
+  document.querySelector("#table-pause").addEventListener("click", () => online("pause"));
 
   passButton.addEventListener("click", () => {
     if (mode === "local") applyStep(game.phase === "order" ? Ludo.confirm(game) : Ludo.pass(game));

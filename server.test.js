@@ -162,6 +162,30 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   assert.equal(returned.body.you, 0);
   assert.equal(returned.body.seats[0].name, "Семён");
 
+  const home = await post(port, "/api/rooms", { name: "Семён" });
+  const phone = await post(port, `/api/rooms/${home.body.roomId}/join`, { name: "семён" });
+  assert.equal(phone.status, 200);
+  assert.equal(phone.body.you, 0);
+  assert.notEqual(phone.body.token, home.body.token);
+  assert.equal(phone.body.seats.filter((seat) => seat.filled).length, 1);
+  const leftover = await post(port, `/api/rooms/${home.body.roomId}/join`, { name: "Гость", token: home.body.token });
+  assert.equal(leftover.body.you, 1);
+  const third = await post(port, `/api/rooms/${home.body.roomId}/join`, { name: "В" });
+  const fourth = await post(port, `/api/rooms/${home.body.roomId}/join`, { name: "Г" });
+  assert.ok(fourth.body.game);
+  const held = await post(port, `/api/rooms/${home.body.roomId}/pause`, { token: fourth.body.token });
+  assert.equal(held.status, 200);
+  assert.equal(held.body.paused, true);
+  const tokens = [phone.body.token, leftover.body.token, third.body.token, fourth.body.token];
+  const blocked = await post(port, `/api/rooms/${home.body.roomId}/roll`, {
+    token: tokens[held.body.game.turn],
+    faces: [4],
+  });
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.error, "Пауза");
+  const released = await post(port, `/api/rooms/${home.body.roomId}/pause`, { token: phone.body.token });
+  assert.equal(released.body.paused, false);
+
   const hang = await post(port, "/api/rooms", { name: "Инкогнито" });
   const hangId = hang.body.roomId;
   const hangToken = hang.body.token;

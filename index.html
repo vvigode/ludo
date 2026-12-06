@@ -47,6 +47,7 @@
           <input id="code" maxlength="4" placeholder="Код" aria-label="Код комнаты" autocapitalize="characters">
           <button type="button" id="join" class="ghost">Войти</button>
         </div>
+        <p class="join-note">На другом устройстве введите тот же код и то же имя.</p>
       </form>
     </div>
   </section>
@@ -81,7 +82,10 @@
     </div>
     <footer class="dock">
       <div class="dock-copy">
-        <p class="eyebrow" id="table-kicker">Лудо</p>
+        <div class="kicker-row">
+          <p class="eyebrow" id="table-kicker">Лудо</p>
+          <button type="button" id="table-pause" class="text" hidden aria-pressed="false">Пауза</button>
+        </div>
         <h1 id="status">Жеребьёвка</h1>
         <p id="log" class="log"></p>
         <p id="notice" class="error" role="status"></p>
