@@ -1,14 +1,13 @@
 process.env.LUDO_COUNT_MS = "400";
 process.env.LUDO_GRACE_MS = "400";
 process.env.LUDO_HOLD_MS = "2000";
-process.env.LUDO_PARK_MS = "2000";
-process.env.LUDO_GONE_MS = "2000";
 process.env.LUDO_VOTE_MS = "400";
+process.env.LUDO_DB = require("path").join(require("os").tmpdir(), `ludo-${process.pid}.sqlite`);
 process.env.LUDO_ACCOUNTS = require("path").join(require("os").tmpdir(), `ludo-accounts-${process.pid}.json`);
 const http = require("http");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { server, clipLive } = require("./server.js");
+const { server, clipLive, reload, storedRoom } = require("./server.js");
 
 function post(port, path, body) {
   const data = JSON.stringify(body || {});
@@ -384,17 +383,14 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
     });
     req.on("error", reject);
   });
-  await new Promise((resolve) => setTimeout(resolve, 2200));
-  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).status, 200);
   keptStream.destroy();
-  await new Promise((resolve) => setTimeout(resolve, 2300));
-  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).status, 404);
-  const afterPark = await get(port, "/api/rooms");
-  assert.equal(afterPark.body.rooms.some((item) => item.id === parkId), false);
+  assert.equal((await post(port, `/api/rooms/${parkId}/join`, { token: parked.body.token })).status, 200);
+  assert.equal(storedRoom(parkId).id, parkId);
 
   const lonely = await post(port, "/api/rooms", { name: "Пусто" });
   assert.equal((await post(port, `/api/rooms/${lonely.body.roomId}/leave`, { token: lonely.body.token })).status, 200);
   assert.equal((await post(port, `/api/rooms/${lonely.body.roomId}/join`, { name: "Пусто", token: lonely.body.token })).status, 404);
+  assert.equal(storedRoom(lonely.body.roomId), null);
 
   const quiet = await post(port, "/api/rooms", { name: "Тишина" });
   const mates = [quiet.body.token];
@@ -416,8 +412,7 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
     req.on("error", reject);
   });
   gameStream.destroy();
-  await new Promise((resolve) => setTimeout(resolve, 2300));
-  assert.equal((await post(port, `/api/rooms/${quiet.body.roomId}/join`, { token: quiet.body.token })).status, 404);
+  assert.equal((await post(port, `/api/rooms/${quiet.body.roomId}/join`, { token: quiet.body.token })).status, 200);
   assert.equal((await post(port, `/api/rooms/${table}/vote`, { token: made.body.token, seat: 1, yes: true })).status, 409);
 
   const bench = await post(port, "/api/rooms", { name: "Судья" });
@@ -444,4 +439,14 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   const expired = await post(port, `/api/rooms/${hall.body.roomId}/join`, { token: hall.body.token });
   assert.equal(expired.body.vote, null);
   assert.equal(expired.body.seats[2].filled, true);
+
+  reload();
+  const restored = await post(port, `/api/rooms/${bench.body.roomId}/join`, { token: bench.body.token });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.seats[0].name, "Судья");
+  assert.equal(restored.body.seats[1].filled, false);
+  const keptWin = await get(port, "/api/board");
+  assert.equal(keptWin.body.list.find((item) => item.nick === "Семён").wins, 1);
+  assert.equal((await post(port, `/api/rooms/${locked.body.roomId}/join`, { name: "Чужой", account: "accstranger1" })).status, 403);
+  assert.equal(storedRoom(bench.body.roomId).seats[0].name, "Судья");
 });

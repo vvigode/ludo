@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { DatabaseSync } = require("node:sqlite");
 const Ludo = require("./game.js");
 
 const PORT = Number(process.env.PORT) || 8787;
@@ -12,6 +13,31 @@ const PALETTE = [
   "#0e6b4f", "#8b3a2f", "#4c6a8a", "#a67c2d",
 ];
 const accountFile = process.env.LUDO_ACCOUNTS || path.join(__dirname, "data", "accounts.json");
+const dbFile = process.env.LUDO_DB || path.join(__dirname, "data", "ludo.sqlite");
+fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+const db = new DatabaseSync(dbFile);
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    nick TEXT NOT NULL,
+    avatar TEXT NOT NULL DEFAULT '',
+    wins INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS rooms (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL
+  );
+`);
+const saveAccountStmt = db.prepare(`
+  INSERT INTO accounts (id, nick, avatar, wins) VALUES (?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET nick = excluded.nick, avatar = excluded.avatar, wins = excluded.wins
+`);
+const saveRoomStmt = db.prepare(`
+  INSERT INTO rooms (id, data) VALUES (?, ?)
+  ON CONFLICT(id) DO UPDATE SET data = excluded.data
+`);
+const deleteRoomStmt = db.prepare("DELETE FROM rooms WHERE id = ?");
 const rooms = new Map();
 const files = {
   "/": "index.html",
@@ -75,7 +101,7 @@ function clipAvatar(value) {
   return text;
 }
 
-function loadAccounts() {
+function readAccountFile() {
   try {
     const data = JSON.parse(fs.readFileSync(accountFile, "utf8"));
     return data && typeof data === "object" ? data : {};
@@ -84,13 +110,40 @@ function loadAccounts() {
   }
 }
 
+function loadAccounts() {
+  const map = {};
+  for (const row of db.prepare("SELECT id, nick, avatar, wins FROM accounts").all()) {
+    map[row.id] = { id: row.id, nick: row.nick, avatar: row.avatar || "", wins: row.wins || 0 };
+  }
+  if (Object.keys(map).length) return map;
+  const legacy = readAccountFile();
+  for (const item of Object.values(legacy)) {
+    if (!item || !item.id || !item.nick) continue;
+    map[item.id] = {
+      id: item.id,
+      nick: item.nick,
+      avatar: item.avatar || "",
+      wins: Number(item.wins) || 0,
+    };
+    saveAccountStmt.run(map[item.id].id, map[item.id].nick, map[item.id].avatar, map[item.id].wins);
+  }
+  return map;
+}
+
 const accounts = loadAccounts();
 
 function saveAccounts() {
+  db.exec("BEGIN");
   try {
-    fs.mkdirSync(path.dirname(accountFile), { recursive: true });
-    fs.writeFileSync(accountFile, JSON.stringify(accounts));
-  } catch (error) {}
+    for (const item of Object.values(accounts)) {
+      if (!item || !item.id) continue;
+      saveAccountStmt.run(item.id, item.nick, item.avatar || "", item.wins || 0);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 function rememberAccount(seat) {
@@ -154,9 +207,6 @@ const COUNT_MS = Number(process.env.LUDO_COUNT_MS) || 5000;
 const BASE_GRACE = Number(process.env.LUDO_GRACE_MS) || 90000;
 const HOLD_ADD = Number(process.env.LUDO_HOLD_MS) || 180000;
 const HOLD_MAX = 15 * 60 * 1000;
-const PARK_MS = Number(process.env.LUDO_PARK_MS) || 30 * 60 * 1000;
-const GONE_MS = Number(process.env.LUDO_GONE_MS) || 15 * 60 * 1000;
-const LIFE_MS = Number(process.env.LUDO_LIFE_MS) || 6 * 60 * 60 * 1000;
 const VOTE_MS = Number(process.env.LUDO_VOTE_MS) || 30000;
 
 function publicSeat(seat, index) {
@@ -208,6 +258,117 @@ function adopt(room, index) {
   return token;
 }
 
+function packRoom(room) {
+  return JSON.stringify({
+    id: room.id,
+    password: room.password || "",
+    born: room.born || Date.now(),
+    game: room.game,
+    rest: room.rest,
+    paused: Boolean(room.paused),
+    won: room.won,
+    stamp: room.stamp || 0,
+    block: Array.isArray(room.block) ? room.block : [0, 0, 0, 0],
+    seats: room.seats.map((seat) => (seat ? {
+      token: seat.token,
+      name: seat.name,
+      presence: seat.presence || "offline",
+      ready: Boolean(seat.ready),
+      extra: seat.extra || 0,
+      deadline: seat.deadline || 0,
+      parked: Boolean(seat.parked),
+      hue: seat.hue || "",
+      avatar: seat.avatar || "",
+      account: seat.account || "",
+    } : null)),
+    vote: room.vote ? {
+      seat: room.vote.seat,
+      until: room.vote.until,
+      ballots: [...room.vote.ballots.entries()],
+    } : null,
+  });
+}
+
+function saveRoom(room) {
+  if (!room || room.closed || !room.id) return;
+  saveRoomStmt.run(room.id, packRoom(room));
+}
+
+function reviveRoom(data) {
+  const room = {
+    id: data.id,
+    seats: (data.seats || [null, null, null, null]).map((seat) => (seat ? { ...seat } : null)),
+    game: data.game || null,
+    streams: new Set(),
+    kicks: new Map(),
+    stamp: data.stamp || 0,
+    live: null,
+    liveSeat: -1,
+    liveG: 0,
+    block: Array.isArray(data.block) ? data.block : [0, 0, 0, 0],
+    rest: data.rest || null,
+    paused: Boolean(data.paused),
+    won: Number.isInteger(data.won) ? data.won : -1,
+    born: data.born || Date.now(),
+    password: data.password || "",
+    vote: null,
+    quiet: null,
+    life: null,
+    closed: false,
+  };
+  if (data.vote && room.seats[data.vote.seat]) {
+    const left = data.vote.until - Date.now();
+    if (left > 0) {
+      const timer = setTimeout(() => {
+        if (!room.vote) return;
+        clearVote(room);
+        signal(room);
+      }, left);
+      timer.unref();
+      room.vote = {
+        seat: data.vote.seat,
+        until: data.vote.until,
+        ballots: new Map(data.vote.ballots || []),
+        timer,
+      };
+    }
+  }
+  room.seats.forEach((seat, index) => {
+    if (!seat || room.game || seat.parked || !seat.deadline || seat.deadline <= Date.now()) return;
+    const token = seat.token;
+    const timer = setTimeout(() => dropSeat(room, token), seat.deadline - Date.now());
+    timer.unref();
+    room.kicks.set(token, timer);
+  });
+  return room;
+}
+
+function loadRooms() {
+  for (const row of db.prepare("SELECT data FROM rooms").all()) {
+    const data = JSON.parse(row.data);
+    if (!data || !data.id) continue;
+    rooms.set(data.id, reviveRoom(data));
+  }
+}
+
+function reload() {
+  for (const room of rooms.values()) {
+    room.kicks.forEach((timer) => clearTimeout(timer));
+    if (room.vote) clearTimeout(room.vote.timer);
+    if (room.quiet) clearTimeout(room.quiet);
+    if (room.life) clearTimeout(room.life);
+    for (const client of [...room.streams]) {
+      try { client.res.end(); } catch (error) {}
+    }
+  }
+  rooms.clear();
+  for (const key of Object.keys(accounts)) delete accounts[key];
+  Object.assign(accounts, loadAccounts());
+  loadRooms();
+}
+
+loadRooms();
+
 function touch(room) {
   if (!Array.isArray(room.block)) room.block = [0, 0, 0, 0];
   if (room.liveSeat >= 0) {
@@ -225,6 +386,7 @@ function touch(room) {
     if (!packet.has(client.token)) packet.set(client.token, JSON.stringify(view(room, client.token)));
     client.res.write(`data: ${packet.get(client.token)}\n\n`);
   }
+  saveRoom(room);
 }
 
 function signal(room) {
@@ -234,6 +396,7 @@ function signal(room) {
     const body = `event: presence\ndata: ${JSON.stringify({ seats, count, vote: votePublic(room, client.token) })}\n\n`;
     try { client.res.write(body); } catch (error) { room.streams.delete(client); }
   }
+  saveRoom(room);
 }
 
 function copySeat(seat, patch) {
@@ -341,26 +504,12 @@ function closeRoom(room) {
     } catch (error) {}
   }
   rooms.delete(room.id);
+  deleteRoomStmt.run(room.id);
 }
 
 function watchRoom(room) {
   if (!room || room.closed || !rooms.has(room.id)) return;
-  if (room.quiet) {
-    clearTimeout(room.quiet);
-    room.quiet = null;
-  }
-  if (!room.seats.some((item) => item)) {
-    closeRoom(room);
-    return;
-  }
-  if (room.streams.size > 0) return;
-  const wait = room.game ? GONE_MS : PARK_MS;
-  room.quiet = setTimeout(() => {
-    room.quiet = null;
-    if (room.closed || room.streams.size > 0) return;
-    closeRoom(room);
-  }, wait);
-  room.quiet.unref();
+  if (!room.seats.some((item) => item)) closeRoom(room);
 }
 
 function voteVoters(room, target) {
@@ -689,8 +838,7 @@ const server = http.createServer(async (req, res) => {
       room.seats[0] = openSeat(room, token, 0, body);
       if (!claimNick(room.seats[0])) return send(res, 409, { error: "Этот ник уже занят" });
       rooms.set(room.id, room);
-      room.life = setTimeout(() => closeRoom(room), LIFE_MS);
-      room.life.unref();
+      saveRoom(room);
       return send(res, 200, { token, ...view(room, token) });
     }
 
@@ -765,6 +913,7 @@ const server = http.createServer(async (req, res) => {
             account: owner ? owner.id : (account || current.account || ""),
           });
           rememberAccount(room.seats[same]);
+          saveRoom(room);
           return send(res, 200, { token, ...view(room, token) });
         }
         seat = room.seats.findIndex((item) => !item);
@@ -994,7 +1143,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-module.exports = { server, clipLive };
+module.exports = { server, clipLive, reload, storedRoom };
+
+function storedRoom(id) {
+  const row = db.prepare("SELECT data FROM rooms WHERE id = ?").get(id);
+  return row ? JSON.parse(row.data) : null;
+}
 
 if (require.main === module) {
   server.listen(PORT, () => {
