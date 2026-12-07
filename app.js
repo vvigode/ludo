@@ -14,6 +14,32 @@
   const boardGrid = document.querySelector("#grid");
   const boardEl = document.querySelector("#board");
   const boardWrap = document.querySelector("#board-wrap");
+  const boardStage = document.querySelector("#board-stage");
+  const dockEl = document.querySelector("#table .dock");
+  const boardView = { scale: 1, x: 0, y: 0 };
+  const boardPointers = new Map();
+  const boardPad = { x: 16, y: 36 };
+  let boardGesture = null;
+  let boardTap = null;
+  const BOARD_MIN = 1;
+  const BOARD_MAX = 3.2;
+  function readBoardPad() {
+    const style = getComputedStyle(boardWrap);
+    boardPad.x = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    boardPad.y = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  }
+  function boardFit() {
+    return Math.max(1, Math.min(boardWrap.clientWidth - boardPad.x, boardWrap.clientHeight - boardPad.y));
+  }
+  new ResizeObserver(() => {
+    readBoardPad();
+    const width = boardFit();
+    if (width < 2) return;
+    const room = boardEl.closest(".felt").getBoundingClientRect().width;
+    dockEl.style.width = `${Math.round(Math.min(width + 20, room))}px`;
+    clampBoardView();
+    applyBoardView();
+  }).observe(boardWrap);
   const felt = document.querySelector(".felt");
   const embers = document.createElement("canvas");
   embers.className = "embers";
@@ -69,6 +95,7 @@
   let countUntil = 0;
   let countPulse = 0;
   let paused = false;
+  let turnWatch = null;
   let liveQueued = null;
   let liveTimer = 0;
   const sling = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -86,10 +113,209 @@
     screenLobby.hidden = name !== "lobby";
     screenTable.hidden = name !== "table";
     syncChrome(name);
+    if (name !== "table") {
+      turnWatch = null;
+      resetBoardView();
+    }
     if (name === "menu") {
       loadLadder();
       paintResume();
     }
+  }
+
+  function applyBoardView() {
+    const px = boardFit() * boardView.scale;
+    boardStage.style.width = `${px}px`;
+    boardStage.style.height = `${px}px`;
+    boardStage.style.setProperty("--die", `${(px * 0.9 / Ludo.SPAN).toFixed(2)}px`);
+    boardStage.style.transform = `translate(calc(-50% + ${boardView.x}px), calc(-50% + ${boardView.y}px))`;
+  }
+
+  function resetBoardView() {
+    boardView.scale = 1;
+    boardView.x = 0;
+    boardView.y = 0;
+    boardGesture = null;
+    boardPointers.clear();
+    applyBoardView();
+  }
+
+  function clampBoardView() {
+    if (boardView.scale <= BOARD_MIN + 0.001) {
+      boardView.scale = BOARD_MIN;
+      boardView.x = 0;
+      boardView.y = 0;
+      return;
+    }
+    const wrap = boardWrap.getBoundingClientRect();
+    const size = boardFit() * boardView.scale;
+    const maxX = Math.max(0, (size - wrap.width) / 2 + 48);
+    const maxY = Math.max(0, (size - wrap.height) / 2 + 48);
+    boardView.x = Math.min(maxX, Math.max(-maxX, boardView.x));
+    boardView.y = Math.min(maxY, Math.max(-maxY, boardView.y));
+  }
+
+  function zoomBoardAt(clientX, clientY, nextScale) {
+    const wrap = boardWrap.getBoundingClientRect();
+    const cx = clientX - wrap.left - wrap.width / 2;
+    const cy = clientY - wrap.top - wrap.height / 2;
+    const prev = boardView.scale;
+    const scale = Math.min(BOARD_MAX, Math.max(BOARD_MIN, nextScale));
+    if (prev < 0.001) return;
+    boardView.x = cx - (cx - boardView.x) * (scale / prev);
+    boardView.y = cy - (cy - boardView.y) * (scale / prev);
+    boardView.scale = scale;
+    clampBoardView();
+    applyBoardView();
+  }
+
+  function stopPlayPointers() {
+    if (drag && drag.node) {
+      drag.node.classList.remove("dragging", "picked");
+      try { drag.node.releasePointerCapture(drag.pointer); } catch (error) {}
+    }
+    if (drag) {
+      drag = null;
+      picked = "";
+      publishLive({ kind: "clear" }, true);
+      beginGesture();
+      renderTable();
+    }
+    if (hand && (hand.phase === "aim" || hand.phase === "held")) {
+      hideSling();
+      hand.phase = "ready";
+      boardEl.classList.remove("carrying");
+      paintDice(hand.dice, false);
+      publishLive({ kind: "clear" }, true);
+      beginGesture();
+    }
+  }
+
+  function boardPoint(event) {
+    return { x: event.clientX, y: event.clientY };
+  }
+
+  function boardMid(a, b) {
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+
+  function boardDist(a, b) {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function boardInteractive(event) {
+    const node = event.target && event.target.closest ? event.target.closest(".piece, .die3d") : null;
+    return Boolean(node);
+  }
+
+  function onBoardViewDown(event) {
+    if (screenTable.hidden) return;
+    boardPointers.set(event.pointerId, boardPoint(event));
+    if (boardPointers.size >= 2) {
+      event.preventDefault();
+      event.stopPropagation();
+      stopPlayPointers();
+      const pts = [...boardPointers.values()];
+      boardGesture = {
+        mode: "pinch",
+        scale: boardView.scale,
+        x: boardView.x,
+        y: boardView.y,
+        dist: Math.max(1, boardDist(pts[0], pts[1])),
+        mid: boardMid(pts[0], pts[1]),
+      };
+      return;
+    }
+    if (boardView.scale > BOARD_MIN + 0.02 && !boardInteractive(event) && !(hand && (hand.phase === "held" || hand.phase === "aim"))) {
+      boardGesture = {
+        mode: "pan",
+        pointer: event.pointerId,
+        x: boardView.x,
+        y: boardView.y,
+        at: boardPoint(event),
+        moved: false,
+      };
+      try { boardWrap.setPointerCapture(event.pointerId); } catch (error) {}
+    }
+  }
+
+  function onBoardViewMove(event) {
+    if (!boardPointers.has(event.pointerId) && !boardGesture) return;
+    if (boardPointers.has(event.pointerId)) boardPointers.set(event.pointerId, boardPoint(event));
+    if (boardGesture && boardGesture.mode === "pinch" && boardPointers.size >= 2) {
+      event.preventDefault();
+      event.stopPropagation();
+      const pts = [...boardPointers.values()];
+      const mid = boardMid(pts[0], pts[1]);
+      const dist = Math.max(1, boardDist(pts[0], pts[1]));
+      const scale = Math.min(BOARD_MAX, Math.max(BOARD_MIN, boardGesture.scale * (dist / boardGesture.dist)));
+      const wrap = boardWrap.getBoundingClientRect();
+      const ox = boardGesture.mid.x - wrap.left - wrap.width / 2;
+      const oy = boardGesture.mid.y - wrap.top - wrap.height / 2;
+      const cx = mid.x - wrap.left - wrap.width / 2;
+      const cy = mid.y - wrap.top - wrap.height / 2;
+      boardView.scale = scale;
+      boardView.x = cx - (ox - boardGesture.x) * (scale / boardGesture.scale);
+      boardView.y = cy - (oy - boardGesture.y) * (scale / boardGesture.scale);
+      clampBoardView();
+      applyBoardView();
+      return;
+    }
+    if (boardGesture && boardGesture.mode === "pan" && event.pointerId === boardGesture.pointer) {
+      const at = boardPoint(event);
+      const dx = at.x - boardGesture.at.x;
+      const dy = at.y - boardGesture.at.y;
+      if (Math.hypot(dx, dy) > 6) boardGesture.moved = true;
+      if (!boardGesture.moved) return;
+      event.preventDefault();
+      event.stopPropagation();
+      boardView.x = boardGesture.x + dx;
+      boardView.y = boardGesture.y + dy;
+      clampBoardView();
+      applyBoardView();
+    }
+  }
+
+  function onBoardViewUp(event) {
+    const was = boardGesture;
+    boardPointers.delete(event.pointerId);
+    if (was && was.mode === "pan" && event.pointerId === was.pointer) {
+      boardGesture = null;
+      try { boardWrap.releasePointerCapture(event.pointerId); } catch (error) {}
+    }
+    if (was && was.mode === "pinch") {
+      if (boardPointers.size >= 2) {
+        const pts = [...boardPointers.values()];
+        boardGesture = {
+          mode: "pinch",
+          scale: boardView.scale,
+          x: boardView.x,
+          y: boardView.y,
+          dist: Math.max(1, boardDist(pts[0], pts[1])),
+          mid: boardMid(pts[0], pts[1]),
+        };
+      } else {
+        boardGesture = null;
+      }
+    }
+    if (boardPointers.size === 0 && event.type === "pointerup" && !(was && was.moved) && !boardInteractive(event)) {
+      const now = performance.now();
+      const at = boardPoint(event);
+      if (boardTap && now - boardTap.at < 280 && Math.hypot(at.x - boardTap.x, at.y - boardTap.y) < 28) {
+        boardTap = null;
+        if (boardView.scale > BOARD_MIN + 0.05) resetBoardView();
+        else zoomBoardAt(at.x, at.y, 2);
+        return;
+      }
+      boardTap = { at: now, x: at.x, y: at.y };
+    }
+  }
+
+  function onBoardWheel(event) {
+    if (screenTable.hidden) return;
+    event.preventDefault();
+    const step = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+    zoomBoardAt(event.clientX, event.clientY, boardView.scale * step);
   }
 
   function bridge() {
@@ -444,6 +670,80 @@
         }).catch(() => {});
       });
     });
+  }
+
+  function turnFlash() {
+    const end = (event) => {
+      if (event && event.animationName && event.animationName !== "turn-flash") return;
+      screenTable.classList.remove("turn-flash");
+      screenTable.removeEventListener("animationend", end);
+    };
+    const fallback = { orc: "#3c8f2e", undead: "#7eb6d4", human: "#e0b03a", elf: "#9a3070" };
+    const id = game && Ludo.COLORS[game.turn] ? Ludo.COLORS[game.turn].id : "";
+    const color = (roster[game.turn] && roster[game.turn].hue) || fallback[id] || "#ffd100";
+    screenTable.style.setProperty("--flash", color);
+    screenTable.style.setProperty("--flash-soft", glowOf(color));
+    screenTable.classList.remove("turn-flash");
+    void screenTable.offsetWidth;
+    screenTable.addEventListener("animationend", end);
+    screenTable.classList.add("turn-flash");
+  }
+
+  function turnDrop() {
+    const ctx = openAudio();
+    if (!ctx) return;
+    const when = ctx.currentTime + 0.01;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(920, when);
+    osc.frequency.exponentialRampToValueAtTime(180, when + 0.12);
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(2400, when);
+    filter.frequency.exponentialRampToValueAtTime(600, when + 0.14);
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.exponentialRampToValueAtTime(0.28, when + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.18);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(when);
+    osc.stop(when + 0.2);
+  }
+
+  function turnChime() {
+    turnFlash();
+    turnDrop();
+  }
+
+  function turnReady(state) {
+    return state && !state.awaiting && !state.rolled && (state.phase === "order" || state.phase === "play");
+  }
+
+  function turnCue() {
+    if (!game || screenTable.hidden) {
+      turnWatch = null;
+      return;
+    }
+    const now = {
+      phase: game.phase,
+      turn: game.turn,
+      awaiting: Boolean(game.awaiting),
+      rolled: Boolean(game.rolled),
+    };
+    if (paused) return;
+    const prev = turnWatch;
+    turnWatch = now;
+    if (mode === "online" && now.turn !== you) return;
+    if (!turnReady(now)) return;
+    if (!prev) {
+      turnChime();
+      return;
+    }
+    const again = prev.phase === "play" && now.phase === "play" && prev.turn === now.turn && prev.rolled && !now.rolled;
+    if (again) return;
+    if (prev.turn !== now.turn || prev.phase !== now.phase || !turnReady(prev)) turnChime();
   }
 
   function tableSound(kind) {
@@ -816,8 +1116,9 @@
       shell.setAttribute("aria-label", die.value ? `Кубик ${die.value}` : "Кубик");
       const pose = die.value ? Dice.poseOf(die.value) : [die.rx, die.ry];
       const spin = die.value ? 0 : (die.rz || 0);
-      const hop = lifted ? 16 : (die.hop || 0);
-      shell.style.filter = lifted ? "" : `drop-shadow(${(hop * 0.22).toFixed(2)}px ${(2 + hop * 0.4).toFixed(2)}px 1px rgba(0,0,0,0.5))`;
+      const dieScale = (boardFit() * boardView.scale * 0.9 / Ludo.SPAN) / 22;
+      const hop = (lifted ? 16 : (die.hop || 0)) * dieScale;
+      shell.style.filter = lifted ? "" : `drop-shadow(${(hop * 0.22).toFixed(2)}px ${(2 * dieScale + hop * 0.4).toFixed(2)}px ${dieScale.toFixed(2)}px rgba(0,0,0,0.5))`;
       shell.firstChild.style.transform = `translateZ(${hop}px) rotateX(${pose[0]}deg) rotateY(${pose[1]}deg) rotateZ(${spin}deg)`;
     });
   }
@@ -971,7 +1272,7 @@
       publishLive({ kind: "ready", dice: packDice(hand.dice) }, true);
       return;
     }
-    const values = result.dice.map((die) => die.value || Dice.faceOf(die.rx, die.ry));
+    const values = result.dice.map((die) => die.value || Dice.faceOf(die.rx, die.ry, die.rz));
     if (game.phase === "order" && flown >= 0) {
       noticeLine.textContent = "Кубик улетел. Брось ещё раз";
       tableSound("deny");
@@ -1141,6 +1442,9 @@
 
   function onThrowDown(event) {
     if (!game || screenTable.hidden) return;
+    if (boardGesture && boardGesture.mode === "pinch") return;
+    if (boardPointers.size >= 2) return;
+    if (boardGesture && boardGesture.mode === "pan") return;
     primeDiceSound();
     const pieceNode = pieceAt(event);
     if (pieceNode && !paused && myTurn() && !busy && (!hand || hand.phase === "ready" || hand.phase === "held")) {
@@ -1175,7 +1479,7 @@
       hand.follow = boardPercent(event);
       hand.dice = carryDice(hand.follow);
       boardEl.classList.add("carrying");
-      noticeLine.textContent = "Ткни в любое место поля и натяни оттуда";
+      noticeLine.textContent = "";
       paintDice(hand.dice, true);
       publishLive({ kind: "held", dice: packDice(hand.dice) }, true);
       return;
@@ -1273,6 +1577,12 @@
     event.preventDefault();
     event.stopPropagation();
   }, true);
+  boardWrap.addEventListener("pointerdown", onBoardViewDown, true);
+  boardWrap.addEventListener("pointermove", onBoardViewMove, true);
+  boardWrap.addEventListener("pointerup", onBoardViewUp, true);
+  boardWrap.addEventListener("pointercancel", onBoardViewUp, true);
+  boardWrap.addEventListener("wheel", onBoardWheel, { passive: false });
+  applyBoardView();
 
   const portraitStill = window.matchMedia("(prefers-reduced-motion: reduce)").matches
     || (navigator.hardwareConcurrency || 8) <= 2
@@ -1426,17 +1736,6 @@
       ctx.arc(x, py, bit.s, 0, Math.PI * 2);
       ctx.fill();
     }
-    [[left, top], [right, top], [left, bottom], [right, bottom]].forEach(([fx, fy], index) => {
-      const flick = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 7 + index));
-      const glow = ctx.createRadialGradient(fx, fy, 0, fx, fy, 22);
-      glow.addColorStop(0, `rgba(255, 186, 70, ${0.5 * flick})`);
-      glow.addColorStop(1, "rgba(255, 110, 24, 0)");
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(fx, fy, 22, 0, Math.PI * 2);
-      ctx.fill();
-    });
   }
 
   const cosmos = document.createElement("canvas");
@@ -1585,6 +1884,11 @@
       const avatar = roster[index] && roster[index].avatar;
       mountHero(plate, hero, avatar || "");
       markPresence(plate, mode === "online" ? presenceKind(roster[index]) : "");
+      plate.querySelectorAll(".seat-name").forEach((node) => node.remove());
+      const caption = document.createElement("b");
+      caption.className = "seat-name";
+      caption.textContent = name;
+      plate.append(caption);
     });
   }
 
@@ -1640,7 +1944,6 @@
     const seat = viewer();
     paintHues();
     const line = game.log[game.log.length - 1] || "";
-    document.querySelector("#table-kicker").textContent = mode === "online" ? `Комната ${roomId}` : "За одним экраном";
     const hint = paused ? "Пауза" : Ludo.hint(game);
     const changed = statusLine.textContent !== hint;
     statusLine.className = Ludo.COLORS[game.turn].id;
@@ -1676,6 +1979,7 @@
         boardWrap.scrollLeft = Math.max(0, (boardWrap.scrollWidth - boardWrap.clientWidth) / 2);
       });
     }
+    turnCue();
   }
 
   function applyStep(result, sound) {

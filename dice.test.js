@@ -26,6 +26,7 @@ test("faces follow the tumble", () => {
   assert.equal(Dice.faceOf(90, 0), 4);
   assert.equal(Dice.faceOf(720, 90), 5);
   assert.equal(Dice.faceOf(0, 180), 6);
+  assert.equal(Dice.faceOf(0, 90, 90), 4);
 });
 
 test("a short pull does not launch", () => {
@@ -127,7 +128,7 @@ test("the same grabbed pose does not force a double", () => {
   left.ry = 0;
   right.rx = 720;
   right.ry = 0;
-  const end = run(Dice.launch([left, right], { x: 50, y: 50 }, { x: 62, y: 50 }), [], 400);
+  const end = run(Dice.launch([left, right], { x: 50, y: 50 }, { x: 56, y: 50 }), [], 400);
   assert.equal(end.dice[0].gone, false);
   assert.equal(end.dice[1].gone, false);
   assert.notEqual(end.dice[0].value, end.dice[1].value);

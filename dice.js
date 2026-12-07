@@ -23,24 +23,48 @@
     6: [720, 180],
   };
 
-  function angleDelta(a, b) {
-    let delta = (a - b) % 360;
-    if (delta > 180) delta -= 360;
-    if (delta < -180) delta += 360;
-    return delta;
+  const FACE_NORMAL = [
+    [1, 0, 0, 1],
+    [6, 0, 0, -1],
+    [2, 1, 0, 0],
+    [5, -1, 0, 0],
+    [3, 0, -1, 0],
+    [4, 0, 1, 0],
+  ];
+
+  function turnX(angle, x, y, z) {
+    const rad = angle * Math.PI / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return [x, y * c - z * s, y * s + z * c];
   }
 
-  function faceOf(rx, ry) {
+  function turnY(angle, x, y, z) {
+    const rad = angle * Math.PI / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return [x * c + z * s, y, -x * s + z * c];
+  }
+
+  function turnZ(angle, x, y, z) {
+    const rad = angle * Math.PI / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return [x * c - y * s, x * s + y * c, z];
+  }
+
+  function faceOf(rx, ry, rz) {
     let best = 1;
-    let score = Infinity;
-    for (let value = 1; value <= 6; value += 1) {
-      const pose = LAND[value];
-      const dist = angleDelta(rx, pose[0]) ** 2 + angleDelta(ry, pose[1]) ** 2;
-      if (dist < score) {
-        score = dist;
+    let score = -Infinity;
+    FACE_NORMAL.forEach(([value, x, y, z]) => {
+      let normal = turnZ(rz || 0, x, y, z);
+      normal = turnY(ry, normal[0], normal[1], normal[2]);
+      normal = turnX(rx, normal[0], normal[1], normal[2]);
+      if (normal[2] > score) {
+        score = normal[2];
         best = value;
       }
-    }
+    });
     return best;
   }
 
@@ -325,7 +349,7 @@
         die.wy = 0;
         die.wz = 0;
         die.hop = 0;
-        die.value = faceOf(die.rx, die.ry);
+        die.value = faceOf(die.rx, die.ry, die.rz);
         const pose = poseOf(die.value);
         die.rx = pose[0];
         die.ry = pose[1];

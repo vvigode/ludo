@@ -201,16 +201,16 @@
 
   function hint(state) {
     if (state.phase === "order") {
-      if (state.awaiting) return `Жеребьёвка. ${nameOf(state, state.turn)}: ${state.dice[0]}. Нажми Дальше`;
-      return `Жеребьёвка. Бросает ${nameOf(state, state.turn)}. Возьми кубик и натяни`;
-    }
-    const who = nameOf(state, state.turn);
-    if (!state.rolled) return `Ход: ${who}. Возьми кубики и натяни бросок`;
-    if (state.steps.length) {
-      const listed = state.steps.join(" и ");
-      return `Ход: ${who}. Кубики ${listed}. Фишку можно поставить куда угодно`;
-    }
-    return state.doubles ? `Ход: ${who}. Дубль, брось ещё раз` : `Ход: ${who}. Можно передать ход`;
+    if (state.awaiting) return `Жеребьёвка. ${nameOf(state, state.turn)}: ${state.dice[0]}`;
+    return `Жеребьёвка. Бросает ${nameOf(state, state.turn)}`;
+  }
+  const who = nameOf(state, state.turn);
+  if (!state.rolled) return `Ход: ${who}`;
+  if (state.steps.length) {
+    const listed = state.steps.join(" и ");
+    return state.doubles ? `Ход: ${who}. Кубики ${listed}, дубль` : `Ход: ${who}. Кубики ${listed}`;
+  }
+  return state.doubles ? `Ход: ${who}. Дубль` : `Ход: ${who}`;
   }
 
   function rollOff(state, die) {
