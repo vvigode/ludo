@@ -868,6 +868,10 @@
     }));
   }
 
+  function beginGesture() {
+    gesture += 1;
+  }
+
   function flushLive() {
     liveTimer = 0;
     const payload = liveQueued;
@@ -989,9 +993,10 @@
       buzz("light");
       return;
     }
-    gesture += 1;
+    const thrown = gesture;
     publishLive({ kind: "clear" }, true);
-    online("roll", { faces: values, flown: flown >= 0 ? flown : null, poses: packDice(result.dice) });
+    beginGesture();
+    online("roll", { faces: values, flown: flown >= 0 ? flown : null, poses: packDice(result.dice), g: thrown });
     buzz("light");
   }
 
@@ -1077,12 +1082,41 @@
     paintDice(dice, false);
   }
 
+  function pieceAt(event) {
+    const nodes = document.elementsFromPoint(event.clientX, event.clientY);
+    const pieces = [];
+    for (const node of nodes) {
+      if (!node.closest) continue;
+      if (node.closest(".die3d")) break;
+      const piece = node.closest(".piece");
+      if (piece && !pieces.includes(piece)) pieces.push(piece);
+    }
+    let best = null;
+    let bestDist = Infinity;
+    for (const node of pieces) {
+      const box = node.getBoundingClientRect();
+      const dx = event.clientX - (box.left + box.width / 2);
+      const dy = event.clientY - (box.top + box.height / 2);
+      const dist = dx * dx + dy * dy;
+      if (dist < bestDist) {
+        best = node;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
   function cellUnder(event) {
-    const under = document.elementFromPoint(event.clientX, event.clientY);
-    const spot = under && under.closest ? under.closest(".cell, .zone") : null;
-    if (!spot) return undefined;
-    if (spot.dataset.off === "1") return null;
-    return spot.dataset.cell || undefined;
+    const nodes = document.elementsFromPoint(event.clientX, event.clientY);
+    for (const node of nodes) {
+      if (!node.closest) continue;
+      if (drag && node.closest(".piece") === drag.node) continue;
+      const spot = node.closest(".cell, .zone");
+      if (!spot) continue;
+      if (spot.dataset.off === "1") return null;
+      return spot.dataset.cell || undefined;
+    }
+    return undefined;
   }
 
   function endDrag(event, commit) {
@@ -1094,20 +1128,21 @@
     try { node.releasePointerCapture(event.pointerId); } catch (error) {}
     if (cell === undefined) {
       picked = "";
-      gesture += 1;
       publishLive({ kind: "clear" }, true);
+      beginGesture();
       renderTable();
       return true;
     }
-    gesture += 1;
+    beginGesture();
     actMove(cell);
+    if (node.isConnected) renderTable();
     return true;
   }
 
   function onThrowDown(event) {
     if (!game || screenTable.hidden) return;
     primeDiceSound();
-    const pieceNode = event.target.closest(".piece");
+    const pieceNode = pieceAt(event);
     if (pieceNode && !paused && myTurn() && !busy && (!hand || hand.phase === "ready" || hand.phase === "held")) {
       event.preventDefault();
       event.stopPropagation();
@@ -1116,6 +1151,7 @@
         hideSling();
       }
       swallow = true;
+      beginGesture();
       picked = pieceNode.dataset.piece;
       const at = boardPercent(event);
       drag = { pointer: event.pointerId, node: pieceNode, ox: at.x, oy: at.y, x: at.x, y: at.y, moved: false };
@@ -1133,6 +1169,7 @@
       event.preventDefault();
       event.stopPropagation();
       if (!hand) hand = { phase: "ready", dice: Dice.ready(throwCount()), flown: -1 };
+      beginGesture();
       hand.phase = "held";
       hand.flown = -1;
       hand.follow = boardPercent(event);
@@ -1964,8 +2001,8 @@
     try {
       applyOnline(await api(`/api/rooms/${roomId}/${action}`, Object.assign({ token }, body || {})));
     } catch (error) {
-      gesture += 1;
       publishLive({ kind: "clear" }, true);
+      beginGesture();
       noticeLine.textContent = error.message;
       tableSound("deny");
       if (game) renderTable();

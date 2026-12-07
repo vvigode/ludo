@@ -146,8 +146,17 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   assert.equal(live.data.seat, 0);
   assert.equal(live.data.live.pull.x, 55);
   const before = events.length;
+  assert.equal((await post(port, `/api/rooms/${room}/live`, {
+    token: first,
+    g: 3,
+    kind: "aim",
+    anchor: { x: 30, y: 40 },
+    pull: { x: 48, y: 62 },
+    dice: [die],
+  })).status, 200);
   const rolled = await post(port, `/api/rooms/${room}/roll`, {
     token: first,
+    g: 1,
     faces: [4],
     flown: null,
     poses: [Object.assign({}, die, { x: 63, y: 41 })],
@@ -166,6 +175,27 @@ test("the other seats see the pull, then only the finished roll", async (t) => {
   assert.equal(stale.status, 200);
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(events.slice(before).some((item) => item.type === "live" && item.data.live && item.data.live.kind === "fly"), false);
+  const afterStale = events.length;
+  assert.equal((await post(port, `/api/rooms/${room}/live`, {
+    token: first,
+    g: 3,
+    kind: "drag",
+    piece: "0-0",
+    x: 22,
+    y: 33,
+  })).status, 200);
+  const followedThrow = await wait((item) => item.type === "live" && item.data.live && item.data.live.kind === "drag" && item.data.live.x === 22);
+  assert.equal(followedThrow.data.seat, 0);
+  assert.equal((await post(port, `/api/rooms/${room}/live`, {
+    token: first,
+    g: 1,
+    kind: "drag",
+    piece: "0-0",
+    x: 9,
+    y: 9,
+  })).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(events.slice(afterStale).some((item) => item.data.live && item.data.live.x === 9), false);
   assert.equal((await post(port, `/api/rooms/${room}/pass`, { token: first })).status, 200);
   const next = await post(port, `/api/rooms/${room}/live`, {
     token: second,

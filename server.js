@@ -369,12 +369,16 @@ function reload() {
 
 loadRooms();
 
-function touch(room) {
+function touch(room, sealSeat, seal) {
   if (!Array.isArray(room.block)) room.block = [0, 0, 0, 0];
-  if (room.liveSeat >= 0) {
+  const sealed = Number.isInteger(sealSeat) && sealSeat >= 0 && Number.isInteger(seal) && seal > 0;
+  if (sealed) {
+    room.block[sealSeat] = Math.max(room.block[sealSeat] || 0, seal);
+  } else if (room.liveSeat >= 0) {
     room.block[room.liveSeat] = Math.max(room.block[room.liveSeat] || 0, room.liveG || 0);
   }
-  if (room.live) {
+  const staleLive = room.live && (!sealed || (room.liveSeat === sealSeat && (room.liveG || 0) <= seal));
+  if (staleLive) {
     room.live = null;
     room.liveSeat = -1;
     const blank = `event: live\ndata: ${JSON.stringify({ seat: -1, live: null })}\n\n`;
@@ -1097,7 +1101,8 @@ const server = http.createServer(async (req, res) => {
       room.rest = poses.length === room.game.dice.length && poses.every(Boolean)
         ? { seat, dice: poses }
         : null;
-      touch(room);
+      const thrown = Number(body.g);
+      touch(room, seat, Number.isInteger(thrown) ? thrown : 0);
       return send(res, 200, view(room, token));
     }
 
